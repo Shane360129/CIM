@@ -53,6 +53,9 @@
       <button class="nav-btn" data-tab="friends" aria-label="好友">
         <span class="ic" data-icon="users"></span><span class="nav-label">好友</span>
       </button>
+      <button class="nav-btn" data-tab="trips" aria-label="旅遊">
+        <span class="ic" data-icon="plane"></span><span class="nav-label">旅遊</span>
+      </button>
       <button class="nav-btn" data-tab="tools" aria-label="小工具">
         <span class="ic" data-icon="tools"></span><span class="nav-label">小工具</span>
       </button>
@@ -174,6 +177,29 @@
         </footer>
       </div>
     </main>
+
+    <!-- 旅遊行程：獨立頁面（網址 #trips、#trips/編號 可直接開啟） -->
+    <section id="trips" class="trips hidden">
+      <div class="trips-side">
+        <header class="panel-header">
+          <h1>旅遊行程</h1>
+          <div class="header-actions">
+            <button id="btn-new-trip" class="icon-btn" data-icon="plus" aria-label="新增旅程" title="新增旅程"></button>
+          </div>
+        </header>
+        <div class="trips-new-wrap">
+          <button id="btn-new-trip-big" class="btn btn-primary btn-block">＋ 新增旅程（貼上或上傳行程資料）</button>
+        </div>
+        <div id="trip-list" class="list"></div>
+      </div>
+      <div id="trip-main" class="trip-main">
+        <div id="trip-empty" class="chat-empty">
+          <span class="trip-empty-ic" data-icon="plane"></span>
+          <p>選一趟旅程，或新增一趟讓 AI 幫你排每日行程</p>
+        </div>
+        <div id="trip-view" class="trip-view hidden"></div>
+      </div>
+    </section>
   </div>
 
   <div id="modal-root"></div>
@@ -181,6 +207,7 @@
   <div id="viewer" class="viewer hidden"><img id="viewer-img" alt=""></div>
   <input type="file" id="file-input" accept="image/*" hidden>
   <input type="file" id="avatar-input" accept="image/*" hidden>
+  <input type="file" id="trip-file-input" accept=".txt,.md,.markdown,.csv,.text,.log,.json,text/*" multiple hidden>
 
   <script src="/app.js"></script>
 </body>
