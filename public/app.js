@@ -2261,7 +2261,7 @@ const TRIP_CAT_EMOJI = {
   景點: '📍', 餐食: '🍽️', 交通: '🚆', 住宿: '🏨', 購物: '🛍️', 活動: '🎟️', 休息: '☕', 其他: '📝',
 };
 const TRIP_CATS = Object.keys(TRIP_CAT_EMOJI);
-const TRIP_ENGINE_LABEL = { claude: 'Claude AI 規劃', 'workers-ai': 'Cloudflare AI 規劃', basic: '基本整理' };
+const TRIP_ENGINE_LABEL = { rules: '依規則自動規劃' };
 const MAX_TRIP_TEXT = 30000;
 
 function fmtTripDate(iso, withWeekday = true) {
@@ -2295,7 +2295,7 @@ function renderTripList() {
   box.textContent = '';
   const trips = state.trips || [];
   if (!trips.length) {
-    box.append(el('div', { class: 'list-empty', text: '還沒有任何旅程。\n把機票、訂房、想去的景點貼進來，\nAI 會幫你排好每日行程！' }));
+    box.append(el('div', { class: 'list-empty', text: '還沒有任何旅程。\n依規則寫下機票、住宿、想去的地方，\n程式會自動排好每日行程！' }));
     return;
   }
   const today = new Date().toISOString().slice(0, 10);
@@ -2410,91 +2410,159 @@ function attachTripFileInput(textarea, button, onChange) {
   });
 }
 
-const TRIP_SAMPLE = `例如：
-12/20 桃園 07:30 起飛 → 關西機場 11:00 抵達
-住宿：大阪難波 ○○飯店（12/20–12/22），京都四條 △△旅館（12/22–12/24）
-想去：環球影城（已買 12/21 門票）、道頓堀、黑門市場、清水寺、伏見稻荷、嵐山、奈良公園
-想吃：燒肉、拉麵、章魚燒、抹茶甜點
-12/24 18:20 關西機場起飛回台`;
+// 輸入規則的範本（「插入範本」按鈕會貼進輸入框）
+const TRIP_TEMPLATE = `旅程：京阪 5 日親子遊
+出發：2026/12/20
+天數：5
+旅伴：爸媽、小孩
+節奏：輕鬆
+預算：每人 4 萬
+住宿：難波○○飯店 12/20-12/22
+住宿：京都四條△△旅館 12/22-12/24
+
+Day 1
+07:30 桃園機場起飛 #交通
+11:00 抵達關西機場 #交通 // 搭南海電鐵到難波
+晚上 道頓堀 @大阪
+
+Day 3 京都
+09:00-11:00 和服體驗 @京都 // 已預約
+
+Day 5
+18:20 關西機場起飛 #交通
+
+想去：
+- 環球影城
+- 清水寺 @京都
+- 伏見稻荷 @京都
+- 嵐山 @京都
+- 奈良公園 @奈良
+- 大阪城 @大阪
+想吃：燒肉、一蘭拉麵 @大阪、湯豆腐 @京都`;
+
+// 輸入規則說明（和 README「旅遊行程輸入規則」一致）
+const TRIP_RULES = [
+  ['基本資料', '「欄位：內容」一行一個：旅程、出發、天數、目的地、旅伴、節奏（輕鬆／一般／緊湊）、預算、住宿。'],
+  ['住宿', '「住宿：飯店 12/20-12/22」表示 12/20、12/21 兩晚；寫在某一天底下就是那天晚上住哪。'],
+  ['每一天', '單獨一行寫 Day 1、D1、第一天、12/20 或 2026-12-20，後面的字會變成當天主題（例：Day 3 京都）。'],
+  ['行程項目', '一行一件事：[時間] 要做的事 [@地點] [#分類] [// 備註]。時間可寫 09:00、9:00-11:30，或早上／中午／下午／傍晚／晚上。'],
+  ['分類', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息；沒寫會依關鍵字自動判斷（機場→交通、拉麵→餐食…）。'],
+  ['想去清單', '「想去：」底下列出還沒排日期的地方，程式會自動分配到有空的日子；同一個 @地點 會盡量排在同一天。'],
+  ['想吃清單', '「想吃：燒肉、拉麵」會排進各天的午餐、晚餐；沒指定的餐會補上「午餐／晚餐」。'],
+  ['全天行程', '寫「全天」或主題樂園（環球影城、迪士尼…）會占掉一整天。'],
+  ['其他', '空行、----、// 開頭的行會被忽略。'],
+];
+
+function tripRulesCard() {
+  return el('details', { class: 'trip-card trip-rules' },
+    el('summary', { text: '📖 輸入規則（怎麼寫，程式才看得懂）' }),
+    el('dl', null, TRIP_RULES.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
+    el('p', { class: 'trip-hint', text: '排程規則：每天 09:00 開始、21:00 前結束；抵達後預留 1.5 小時、國際線起飛前 3 小時出發；項目之間抓 30 分鐘移動；節奏「輕鬆」每天約 3 個景點、「一般」4 個、「緊湊」6 個，有長輩或小孩再少一點。' }));
+}
+
+// 旅程表單：新增旅程、修改行程文字共用
+function tripForm({ heading, sub, values = {}, submitLabel, showTitle, onSubmit }) {
+  const titleIn = el('input', { placeholder: '旅程名稱（可留空，會依目的地自動命名）', maxlength: 60 });
+  titleIn.value = values.title || '';
+  const dateIn = el('input', { type: 'date', title: '出發日（會覆蓋文字裡的「出發：」）' });
+  dateIn.value = values.startDate || '';
+  const daysIn = el('input', { type: 'number', min: 1, max: 30, placeholder: '天數（可留空）', inputmode: 'numeric' });
+  daysIn.value = values.days || '';
+  const prefsIn = el('input', { placeholder: '旅伴與節奏（例：帶爸媽、輕鬆）', maxlength: 500 });
+  prefsIn.value = values.prefs || '';
+  const textIn = el('textarea', { class: 'trip-textarea', placeholder: '依照下面的規則輸入，或按「插入範本」照著改…', maxlength: MAX_TRIP_TEXT });
+  textIn.value = values.text || '';
+  const counter = el('span', { class: 'trip-counter' });
+  const updateCount = () => { counter.textContent = `${textIn.value.length} / ${MAX_TRIP_TEXT}`; };
+  updateCount();
+  textIn.addEventListener('input', updateCount);
+  const uploadBtn = el('button', { class: 'btn btn-ghost btn-small', type: 'button' }, icon('upload', 16), ' 上傳文字檔');
+  attachTripFileInput(textIn, uploadBtn, updateCount);
+  const templateBtn = el('button', {
+    class: 'btn btn-ghost btn-small', type: 'button', text: '插入範本',
+    onclick: async () => {
+      if (textIn.value.trim() && !(await confirmModal('插入範本', '會用範本取代目前輸入框的內容，確定嗎？'))) return;
+      textIn.value = TRIP_TEMPLATE;
+      updateCount();
+      textIn.focus();
+    },
+  });
+  const err = el('div', { class: 'modal-error hidden' });
+  const submit = el('button', { class: 'btn btn-primary btn-block trip-submit', type: 'button', text: submitLabel });
+  submit.addEventListener('click', async () => {
+    const body = {
+      startDate: dateIn.value || null,
+      days: daysIn.value ? Number(daysIn.value) : null,
+      prefs: prefsIn.value.trim(),
+      text: textIn.value.trim(),
+    };
+    if (showTitle) body.title = titleIn.value.trim();
+    if (!body.text) {
+      err.textContent = '請輸入或上傳旅遊資料（可以先按「插入範本」照著改）';
+      err.classList.remove('hidden');
+      return;
+    }
+    err.classList.add('hidden');
+    submit.disabled = true;
+    try { await onSubmit(body); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    submit.disabled = false;
+  });
+
+  showTripMain(el('div', { class: 'trip-page' },
+    tripHeader(heading, sub),
+    el('div', { class: 'trip-body' },
+      el('div', { class: 'trip-card trip-form' },
+        el('label', { text: '基本資料（都可以留空，也可以寫在下面的文字裡）' }),
+        showTitle ? titleIn : null,
+        el('div', { class: 'trip-form-row' }, dateIn, daysIn),
+        prefsIn,
+        el('div', { class: 'trip-form-label' },
+          el('label', { text: '行程資料' }),
+          el('div', { class: 'trip-form-btns' }, templateBtn, uploadBtn)),
+        el('p', { class: 'trip-hint', text: '一行一件事，依下面的規則寫。可上傳 .txt / .md 文字檔（支援 UTF-8 與 Big5），也能直接把檔案拖進來。' }),
+        textIn,
+        el('div', { class: 'trip-form-foot' }, counter),
+        err,
+        submit),
+      tripRulesCard())));
+  $('trip-view').dataset.loading = 'form';
+  setTimeout(() => textIn.focus(), 50);
+}
 
 function openNewTrip() {
   state.currentTrip = null;
   state.tripDetail = null;
   setTripHash(null);
   renderTripList();
-
-  const titleIn = el('input', { placeholder: '旅程名稱（可留空，AI 會幫你取）', maxlength: 60 });
-  const dateIn = el('input', { type: 'date' });
-  const daysIn = el('input', { type: 'number', min: 1, max: 30, placeholder: '天數（可留空）', inputmode: 'numeric' });
-  const prefsIn = el('input', { placeholder: '旅伴與偏好（例：帶爸媽、不想走太多路、預算中等、愛吃美食）', maxlength: 500 });
-  const textIn = el('textarea', { class: 'trip-textarea', placeholder: TRIP_SAMPLE, maxlength: MAX_TRIP_TEXT });
-  const counter = el('span', { class: 'trip-counter', text: '0 / ' + MAX_TRIP_TEXT });
-  const updateCount = () => { counter.textContent = `${textIn.value.length} / ${MAX_TRIP_TEXT}`; };
-  textIn.addEventListener('input', updateCount);
-  const uploadBtn = el('button', { class: 'btn btn-ghost btn-small', type: 'button' }, icon('upload', 16), ' 上傳文字檔');
-  attachTripFileInput(textIn, uploadBtn, updateCount);
-  const err = el('div', { class: 'modal-error hidden' });
-  const submit = el('button', { class: 'btn btn-primary btn-block trip-submit', type: 'button', text: '✨ 自動排出每日行程' });
-
-  submit.addEventListener('click', async () => {
-    const body = {
-      title: titleIn.value.trim(),
-      startDate: dateIn.value || null,
-      days: daysIn.value ? Number(daysIn.value) : null,
-      prefs: prefsIn.value.trim(),
-      text: textIn.value.trim(),
-    };
-    if (!body.text && !body.prefs) {
-      err.textContent = '請貼上或上傳旅遊資料（至少寫下目的地與天數）';
-      err.classList.remove('hidden');
-      return;
-    }
-    err.classList.add('hidden');
-    showTripLoading(body.title || '新的旅程');
-    try {
+  tripForm({
+    heading: '新增旅程',
+    sub: '依規則輸入行程資料，程式自動排好每一天',
+    submitLabel: '✨ 自動排出每日行程',
+    showTitle: true,
+    onSubmit: async (body) => {
       const data = await api('/api/trips', { method: 'POST', body });
       await loadTrips().catch(() => {});
-      if (stillWaitingFor(null)) showTripDetail(data.trip);
-      else toast(`「${data.trip.title}」規劃完成！`);
-      if (data.trip.notice) toast(data.trip.notice);
-    } catch (e) {
-      toast(e.message);
-      await loadTrips().catch(() => {});
-      if (stillWaitingFor(null)) openNewTrip();
-    }
+      if (state.tab === 'trips' && state.currentTrip === null) showTripDetail(data.trip);
+    },
   });
-
-  showTripMain(el('div', { class: 'trip-page' },
-    tripHeader('新增旅程', '貼上或上傳行程資料，AI 幫你排好每一天'),
-    el('div', { class: 'trip-body' },
-      el('div', { class: 'trip-card trip-form' },
-        el('label', { text: '基本資料（都可以留空）' }),
-        titleIn,
-        el('div', { class: 'trip-form-row' }, dateIn, daysIn),
-        prefsIn,
-        el('div', { class: 'trip-form-label' },
-          el('label', { text: '旅遊資料' }), uploadBtn),
-        el('p', { class: 'trip-hint', text: '機票、訂房確認信、想去的景點、朋友推薦…什麼都可以丟進來，格式不用整理。可上傳 .txt / .md 文字檔（支援 Big5），也能直接拖曳檔案到下面。' }),
-        textIn,
-        el('div', { class: 'trip-form-foot' }, counter),
-        err,
-        submit))));
-  setTimeout(() => textIn.focus(), 50);
 }
 
-function showTripLoading(title) {
-  showTripMain(el('div', { class: 'trip-page' },
-    tripHeader(title, '規劃中'),
-    el('div', { class: 'trip-loading' },
-      el('div', { class: 'trip-spinner' }),
-      el('p', { text: 'AI 正在讀你的資料、排每日行程…' }),
-      el('p', { class: 'trip-hint', text: '通常需要 30 秒到 2 分鐘。可以先去聊天，完成後會出現在旅程清單裡。' }))));
-  $('trip-view').dataset.loading = '1';
+// 修改行程文字後重新規劃（會取代手動修改過的內容）
+function editTripText(trip) {
+  tripForm({
+    heading: `修改「${trip.title}」`,
+    sub: '改完按重新規劃；手動調整過的項目會被新結果取代',
+    values: { startDate: trip.formStart, days: trip.formDays, prefs: trip.prefs, text: trip.sourceText },
+    submitLabel: '重新規劃',
+    showTitle: false,
+    onSubmit: async (body) => {
+      const data = await api(`/api/trips/${trip.id}/replan`, { method: 'POST', body });
+      loadTrips().catch(() => {});
+      if (state.currentTrip === trip.id) showTripDetail(data.trip);
+      toast('已重新規劃');
+    },
+  });
 }
-
-// 規劃完成時，使用者還停在「規劃中」畫面才自動打開結果（避免把已經離開的人拉回來）
-const stillWaitingFor = (tripId) =>
-  state.tab === 'trips' && state.currentTrip === tripId && $('trip-view').dataset.loading === '1';
 
 async function openTrip(id) {
   state.currentTrip = id;
@@ -2518,11 +2586,6 @@ function showTripDetail(trip) {
   setTripHash(trip.id);
   renderTripList();
 
-  if (trip.status === 'generating') {
-    showTripLoading(trip.title);
-    return;
-  }
-
   const plan = trip.plan;
   const subParts = [];
   if (plan && plan.destination) subParts.push(plan.destination);
@@ -2539,7 +2602,7 @@ function showTripDetail(trip) {
   if (trip.status === 'error' || !plan) {
     body.append(el('div', { class: 'trip-card trip-notice warn' },
       el('p', { text: trip.notice || '這趟旅程規劃失敗了。' }),
-      trip.canEdit ? el('button', { class: 'btn btn-primary btn-small', text: '重新規劃', onclick: () => replanTrip(trip, {}) }) : null));
+      trip.canEdit ? el('button', { class: 'btn btn-primary btn-small', text: '修改行程文字', onclick: () => editTripText(trip) }) : null));
     body.append(sourceCard(trip));
     showTripMain(page);
     return;
@@ -2753,7 +2816,7 @@ async function tripActions(trip) {
   const items = [];
   if (trip.canEdit) {
     items.push({ label: '重新命名', value: 'rename' });
-    items.push({ label: '✨ 調整行程（告訴 AI 要怎麼改）', value: 'adjust' });
+    items.push({ label: '修改行程文字並重新規劃', value: 'edittext' });
     items.push({ label: '補充資料後重新規劃', value: 'addtext' });
   }
   if (trip.plan) {
@@ -2774,11 +2837,8 @@ async function tripActions(trip) {
       const data = await api(`/api/trips/${trip.id}`, { method: 'PATCH', body: { title: v } });
       showTripDetail(data.trip);
       loadTrips().catch(() => {});
-    } else if (act === 'adjust') {
-      const v = await promptModal('想怎麼調整？', {
-        placeholder: '例：第三天輕鬆一點、加一間米其林餐廳、把奈良移到最後一天', maxlength: 500,
-      });
-      if (v) replanTrip(trip, { extra: v });
+    } else if (act === 'edittext') {
+      editTripText(trip);
     } else if (act === 'addtext') {
       addTextModal(trip);
     } else if (act === 'calendar') {
@@ -2802,15 +2862,11 @@ async function tripActions(trip) {
 }
 
 async function replanTrip(trip, body) {
-  showTripLoading(trip.title);
   try {
     const data = await api(`/api/trips/${trip.id}/replan`, { method: 'POST', body });
-    if (stillWaitingFor(trip.id)) showTripDetail(data.trip);
-    if (data.trip.notice) toast(data.trip.notice);
-  } catch (e) {
-    toast(e.message);
-    if (stillWaitingFor(trip.id)) openTrip(trip.id);
-  }
+    if (state.currentTrip === trip.id) showTripDetail(data.trip);
+    toast('已重新規劃');
+  } catch (e) { toast(e.message); }
   loadTrips().catch(() => {});
 }
 
@@ -2818,22 +2874,20 @@ function addTextModal(trip) {
   const ta = el('textarea', { placeholder: '貼上新的資料（新的訂房、朋友推薦的景點…）', rows: 8, maxlength: MAX_TRIP_TEXT });
   const uploadBtn = el('button', { class: 'btn btn-ghost btn-small', type: 'button' }, icon('upload', 16), ' 上傳文字檔');
   attachTripFileInput(ta, uploadBtn, () => {});
-  const extraIn = el('input', { placeholder: '還有其他要求嗎？（可留空）', maxlength: 500 });
   const close = openModal(el('div', { class: 'modal' },
     el('div', { class: 'modal-title', text: '補充資料' }),
     el('div', { class: 'modal-body' },
-      el('p', { text: '新資料會併入原始資料，AI 會在目前的行程上調整。' }),
-      uploadBtn, ta, extraIn),
+      el('p', { text: '新資料會接在原始資料後面，依規則重新排一次（手動調整過的項目會被取代）。' }),
+      uploadBtn, ta),
     el('div', { class: 'modal-actions' },
       el('button', { class: 'btn btn-ghost', text: '取消', onclick: () => close() }),
       el('button', {
         class: 'btn btn-primary', text: '重新規劃',
         onclick: () => {
           const addText = ta.value.trim();
-          const extra = extraIn.value.trim();
-          if (!addText && !extra) return;
+          if (!addText) return;
           close();
-          replanTrip(trip, { addText, extra });
+          replanTrip(trip, { addText });
         },
       }))));
 }
@@ -2908,18 +2962,14 @@ async function addTripToCalendar(trip) {
 function handleTripsChanged(ev) {
   if (state.tab !== 'trips') return;
   loadTrips().catch(() => {});
-  // 正在看的旅程有更新（例如另一台裝置規劃完成）就重新載入
-  if (ev.id && state.currentTrip === ev.id && state.tripDetail) {
-    api(`/api/trips/${ev.id}`).then((data) => {
-      if (state.currentTrip !== ev.id) return;
-      const wasLoading = state.tripDetail && state.tripDetail.status === 'generating';
-      if (wasLoading || data.trip.status !== 'generating') {
-        if (data.trip.updatedAt !== state.tripDetail.updatedAt) showTripDetail(data.trip);
-      }
-    }).catch(() => {
-      if (state.currentTrip === ev.id) closeTrip();
-    });
-  }
+  // 正在看的旅程在別台裝置被修改：重新載入（正在編輯表單時不打斷）
+  if (!ev.id || state.currentTrip !== ev.id || !state.tripDetail || $('trip-view').dataset.loading === 'form') return;
+  api(`/api/trips/${ev.id}`).then((data) => {
+    if (state.currentTrip !== ev.id || $('trip-view').dataset.loading === 'form') return;
+    if (data.trip.updatedAt !== state.tripDetail.updatedAt) showTripDetail(data.trip);
+  }).catch(() => {
+    if (state.currentTrip === ev.id) closeTrip();
+  });
 }
 
 function renderTrips() {

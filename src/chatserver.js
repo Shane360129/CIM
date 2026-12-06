@@ -3,7 +3,7 @@
 // 家庭／親友規模（數十人）用單一實例最簡單也最一致：所有資料與連線都在同一處，
 // 不需要 D1、不需要設定任何密鑰，`wrangler deploy` 完即可使用。
 
-import { generateTripPlan, normalizePlan, MAX_TRIP_TEXT } from './trips.js';
+import { planTrip, parseTripText, normalizePlan, MAX_TRIP_TEXT } from './trips.js';
 
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 60; // 60 天未使用即需重新登入
 const UNSEND_WINDOW = 1000 * 60 * 60 * 24; // 送出後 24 小時內可收回
@@ -14,8 +14,6 @@ const MAX_STICKER = 20;
 const MAX_AUDIO = 900000; // 語音 data URL 上限（約 60 秒 opus）
 const MAX_REACTION = 16;
 const PUSH_THROTTLE = 60000; // 每人離線推播最小間隔
-const TRIP_STALE = 1000 * 60 * 10; // 「規劃中」超過 10 分鐘視為失敗（例如請求中途被中斷）
-const TRIP_DAILY_LIMIT = 40; // 每人每天最多請 AI 規劃幾次（避免誤觸狂按、控制用量）
 const MAX_TRIP_NOTES = 5000;
 
 const SCHEMA = `
@@ -124,6 +122,8 @@ CREATE TABLE IF NOT EXISTS trips (
   notice TEXT,
   source_text TEXT NOT NULL DEFAULT '',
   prefs TEXT NOT NULL DEFAULT '',
+  form_start TEXT,
+  form_days INTEGER,
   plan TEXT,
   notes TEXT NOT NULL DEFAULT '',
   shared INTEGER NOT NULL DEFAULT 0,
@@ -227,7 +227,6 @@ export class ChatServer {
     this.sql = ctx.storage.sql;
     this.loginGuard = new Map(); // username -> {fails, lockedUntil}（記憶體內、盡力而為）
     this.registerGuard = new Map(); // ip -> {fails, lockedUntil}：防邀請碼暴力猜測
-    this.tripGuard = new Map(); // userId -> {busy, day, count}：AI 規劃次數限制
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(SCHEMA);
       const v = Number(this.getSetting('schema_version') || 1);
@@ -1278,16 +1277,11 @@ export class ChatServer {
 
   // ---------- 旅遊行程（每人自己的旅程紀錄，可選擇分享給大家）----------
 
-  tripStatus(row) {
-    if (row.status === 'generating' && Date.now() - row.updated_at > TRIP_STALE) return 'error';
-    return row.status;
-  }
-
   pubTripSummary(row) {
     return {
       id: row.id, title: row.title, destination: row.destination,
       startDate: row.start_date, endDate: row.end_date,
-      status: this.tripStatus(row), shared: !!row.shared,
+      status: row.status, shared: !!row.shared,
       createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     };
   }
@@ -1299,6 +1293,7 @@ export class ChatServer {
       ...this.pubTripSummary(row),
       engine: row.engine, notice: row.notice,
       sourceText: row.source_text, prefs: row.prefs, notes: row.notes, plan,
+      formStart: row.form_start, formDays: row.form_days,
       canEdit: row.created_by === me.id,
     };
   }
@@ -1330,47 +1325,6 @@ export class ChatServer {
     return json({ trip: this.pubTrip(this.tripFor(me, id), me) });
   }
 
-  // AI 規劃次數限制：同一人一次只跑一個，且每天有上限
-  tripQuota(me) {
-    const today = new Date().toISOString().slice(0, 10);
-    let g = this.tripGuard.get(me.id);
-    if (!g || g.day !== today) g = { busy: false, day: today, count: 0 };
-    if (g.busy) throw new HttpError(429, '上一個行程還在規劃中，請稍候');
-    if (g.count >= TRIP_DAILY_LIMIT) throw new HttpError(429, '今天的 AI 規劃次數已用完，明天再試');
-    g.busy = true;
-    g.count++;
-    this.tripGuard.set(me.id, g);
-    return () => { g.busy = false; };
-  }
-
-  // 呼叫規劃引擎並把結果寫回資料列（規劃中 → 完成／失敗）
-  async runTripPlanner(row, input) {
-    let result;
-    try {
-      result = await generateTripPlan(this.env, input);
-    } catch (e) {
-      console.error('trip planner crashed:', e && (e.stack || e.message || e));
-      const failed = this.sql
-        .exec(`UPDATE trips SET status = 'error', notice = ?, updated_at = ? WHERE id = ? RETURNING *`,
-          '規劃失敗，請再試一次', Date.now(), row.id)
-        .toArray()[0];
-      if (failed) this.tripsChanged(failed);
-      throw new HttpError(500, '規劃失敗，請再試一次');
-    }
-    const { plan, engine, notice } = result;
-    const dates = plan.days.map((d) => d.date).filter(Boolean);
-    const updated = this.sql
-      .exec(
-        `UPDATE trips SET title = ?, destination = ?, start_date = ?, end_date = ?, status = 'ready',
-           engine = ?, notice = ?, plan = ?, updated_at = ? WHERE id = ? RETURNING *`,
-        plan.title, plan.destination, dates[0] || null, dates[dates.length - 1] || null,
-        engine, notice || null, JSON.stringify(plan), Date.now(), row.id)
-      .toArray()[0];
-    if (!updated) throw new HttpError(404, '這趟旅程已被刪除');
-    this.tripsChanged(updated);
-    return updated;
-  }
-
   readTripInput(body) {
     const text = String(body.text || '').replace(/\r\n/g, '\n').trim();
     const title = String(body.title || '').trim();
@@ -1385,55 +1339,57 @@ export class ChatServer {
     return { text, title, prefs, startDate, days };
   }
 
+  // 依規則把文字排成行程（純程式運算，不呼叫外部服務）
+  computeTrip(input) {
+    const { plan, engine, notice } = planTrip(input);
+    const dates = plan.days.map((d) => d.date).filter(Boolean);
+    return { plan, engine, notice, start: dates[0] || null, end: dates[dates.length - 1] || null };
+  }
+
   async createTrip(request, me) {
     const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
     const input = this.readTripInput(body);
-    if (!input.text && !input.prefs) throw new HttpError(400, '請貼上或上傳旅遊資料，或至少寫下想去哪裡');
-    if (!input.text) input.text = input.prefs;
-    const done = this.tripQuota(me);
-    try {
-      const now = Date.now();
-      const row = this.sql
-        .exec(
-          `INSERT INTO trips (title, status, source_text, prefs, start_date, created_by, created_at, updated_at)
-           VALUES (?, 'generating', ?, ?, ?, ?, ?, ?) RETURNING *`,
-          input.title || '規劃中的旅程', input.text, input.prefs, input.startDate || null, me.id, now, now)
-        .one();
-      this.tripsChanged(row);
-      const updated = await this.runTripPlanner(row, input);
-      return json({ trip: this.pubTrip(updated, me) });
-    } finally {
-      done();
-    }
+    if (!input.text) throw new HttpError(400, '請貼上或上傳旅遊資料');
+    const r = this.computeTrip(input);
+    const now = Date.now();
+    const row = this.sql
+      .exec(
+        `INSERT INTO trips (title, destination, start_date, end_date, status, engine, notice, source_text, prefs,
+           form_start, form_days, plan, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        r.plan.title, r.plan.destination, r.start, r.end, r.engine, r.notice || null, input.text, input.prefs,
+        input.startDate || null, input.days || null, JSON.stringify(r.plan), me.id, now, now)
+      .one();
+    this.tripsChanged(row);
+    return json({ trip: this.pubTrip(row, me) });
   }
 
-  // 重新規劃：可附加調整要求（「第三天輕鬆一點」）或補充資料
+  // 重新規劃：可以整份換掉文字（text）、補充一段（addText），也可以改出發日／天數／偏好
   async replanTrip(request, me, id) {
     const row = this.tripFor(me, id, { edit: true });
     const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
-    const extra = String(body.extra || '').trim();
     const addText = String(body.addText || '').replace(/\r\n/g, '\n').trim();
-    if ([...extra].length > 500) throw new HttpError(400, '調整要求最長 500 個字');
-    const text = addText ? `${row.source_text}\n\n${addText}` : row.source_text;
-    if (text.length > MAX_TRIP_TEXT) throw new HttpError(400, `資料合計最長 ${MAX_TRIP_TEXT} 字`);
-    let previousPlan = null;
-    try { previousPlan = row.plan ? JSON.parse(row.plan) : null; } catch {}
-    const done = this.tripQuota(me);
-    try {
-      const marked = this.sql
-        .exec(`UPDATE trips SET status = 'generating', source_text = ?, updated_at = ? WHERE id = ? RETURNING *`,
-          text, Date.now(), id)
-        .one();
-      this.tripsChanged(marked);
-      const updated = await this.runTripPlanner(marked, {
-        text, title: row.title, prefs: row.prefs,
-        startDate: row.start_date || '', days: previousPlan ? previousPlan.days.length : 0,
-        previousPlan: extra || addText ? previousPlan : null, extra,
-      });
-      return json({ trip: this.pubTrip(updated, me) });
-    } finally {
-      done();
-    }
+    const input = this.readTripInput({
+      text: body.text !== undefined ? body.text : (addText ? `${row.source_text}\n\n${addText}` : row.source_text),
+      title: '',
+      prefs: body.prefs !== undefined ? body.prefs : row.prefs,
+      startDate: body.startDate !== undefined ? body.startDate : row.form_start,
+      days: body.days !== undefined ? body.days : row.form_days,
+    });
+    if (!input.text) throw new HttpError(400, '旅遊資料不能是空的');
+    // 文字裡有寫「旅程：…」就用新名稱，否則保留目前的名稱（可能是手動改過的）
+    if (!parseTripText(input.text).meta.title) input.title = row.title;
+    const r = this.computeTrip(input);
+    const updated = this.sql
+      .exec(
+        `UPDATE trips SET title = ?, destination = ?, start_date = ?, end_date = ?, status = 'ready', engine = ?, notice = ?,
+           source_text = ?, prefs = ?, form_start = ?, form_days = ?, plan = ?, updated_at = ?
+         WHERE id = ? RETURNING *`,
+        r.plan.title, r.plan.destination, r.start, r.end, r.engine, r.notice || null, input.text, input.prefs,
+        input.startDate || null, input.days || null, JSON.stringify(r.plan), Date.now(), id)
+      .one();
+    this.tripsChanged(updated);
+    return json({ trip: this.pubTrip(updated, me) });
   }
 
   // 手動修改：名稱、筆記（航班、訂房代號…）、分享、行程內容
@@ -1451,7 +1407,6 @@ export class ChatServer {
     }
     if (body.shared !== undefined) shared = body.shared ? 1 : 0;
     if (body.plan !== undefined) {
-      if (row.status === 'generating') throw new HttpError(409, '行程規劃中，請稍候再修改');
       const p = normalizePlan(body.plan, { title });
       title = p.title;
       destination = p.destination;
