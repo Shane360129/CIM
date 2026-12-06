@@ -20,9 +20,5 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatServer"] }],
 
-  // 旅遊行程 AI 規劃：Cloudflare Workers AI（免費額度、零設定）。
-  // 想要更好的品質可另外設定 ANTHROPIC_API_KEY（見 README），會優先使用 Claude。
-  "ai": { "binding": "AI" },
-
   "observability": { "enabled": true }
 }
