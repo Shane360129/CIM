@@ -13,6 +13,7 @@
 | 💛 **互動** | 表情回應（對訊息按 ❤️👍）、回覆引用、投票、群組公告置頂、訊息搜尋 |
 | 🔔 **離線推播** | 網頁沒開也收得到通知（Web Push，金鑰全自動產生、零設定） |
 | 🏠 **家庭小工具** | 全家共用購物清單、家庭行事曆（到時自動提醒所有人） |
+| ✈️ **旅遊行程** | 獨立的「旅遊」頁：貼上或上傳文字檔（機票、訂房、想去的景點…），AI 自動排出每日行程與建議；每趟旅程都會保存，可手動修改、記筆記、分享給親友 |
 | 🌙 **外觀** | 深色模式（自動／手動）、四段字體大小（長輩友善）、上班低調模式 |
 | 🔐 **邀請碼註冊** | 只有拿到邀請碼的親友能註冊；第一位註冊者（你）自動成為管理員，可管理成員 |
 | 📝 **我的記事本** | 跟自己聊天，當備忘錄用 |
@@ -101,6 +102,49 @@ Worker 附帶的 Durable Object（SQLite）裡；重新部署不會弄丟資料�
 
 ---
 
+## ✈️ 旅遊行程
+
+左側（手機在下方）導覽列的「**旅遊**」是一個獨立頁面，網址是 `…/#trips`，
+可以直接加書籤；每趟旅程也有自己的網址（`#trips/編號`）。
+
+1. 按「**新增旅程**」→ 把資料貼進來，或按「**上傳文字檔**」（`.txt`／`.md`，支援 UTF-8 與 Big5，也可以直接拖曳檔案）。
+   機票、訂房確認信、想去的景點、朋友推薦…什麼都可以，格式不用整理。
+2. 可選填出發日期、天數、旅伴與偏好（例如「帶爸媽、不想走太多路」）。
+3. 按「**自動排出每日行程**」，約 30 秒～2 分鐘後就會得到：每日時間表、住宿、當天提醒、
+   整體建議（太趕、公休、要預約…）、行李清單與預算建議。
+
+每趟旅程都**存在伺服器上**，之後隨時回來看。在旅程頁可以：
+
+- 點任一項目修改時間／地點／備註，或「＋新增項目」；
+- 在「**我的旅遊筆記**」記下航班編號、訂房代號、緊急電話、花費、心得；
+- 右上選單：**調整行程**（例如「第三天輕鬆一點」，AI 會在原行程上修改）、補充資料再規劃、
+  加入家庭行事曆、傳到聊天室、下載成文字檔、分享給所有親友、刪除。
+
+旅程預設**只有自己看得到**；按「分享給所有親友」後，大家都能在旅遊頁看到（唯讀，含筆記）。
+
+### AI 怎麼來？（三選一，自動判斷）
+
+| 方式 | 設定 | 說明 |
+|---|---|---|
+| **Cloudflare Workers AI**（預設） | 不用設定 | 使用 Cloudflare 免費額度（每天 1 萬 neurons，大約可規劃十幾二十次） |
+| **Claude**（品質最好，建議） | 設定 `ANTHROPIC_API_KEY` | 中文行程、交通與時間安排更細緻；依用量計費（到 [Claude Console](https://platform.claude.com/) 申請 API 金鑰） |
+| 基本整理 | — | 上面兩種都不能用時的備案：依「Day 1／第一天／12/20」等標題切分天數，不會給 AI 建議 |
+
+設定 Claude 金鑰：
+
+- **方法 A（自己的電腦）**：`npx wrangler secret put ANTHROPIC_API_KEY`，貼上金鑰即可（不用重新部署）。
+- **方法 B（GitHub Actions）**：在 repo 的 Secrets 再新增一個 `ANTHROPIC_API_KEY`，然後重新 Run workflow。
+
+小提醒：
+
+- 每人每天最多請 AI 規劃 40 次，同一時間只能跑一個，避免誤觸。
+- Workers AI 一次最多讀前 12,000 字；Claude 可讀完整 30,000 字。
+- 若用方法 B 部署時出現與 AI 權限有關的錯誤，請到 Cloudflare 的 API Token 加上
+  **Account → Workers AI → Edit** 權限後再跑一次。
+- 本機 `npm run dev` 時 Workers AI 需要連到 Cloudflare，請先 `npx wrangler login`。
+
+---
+
 ## 🧱 技術架構
 
 ```
@@ -111,7 +155,7 @@ Worker 附帶的 Durable Object（SQLite）裡；重新部署不會弄丟資料�
 Cloudflare Worker（src/index.js）── 靜態檔由 Cloudflare Assets 供應
    ▼
 ChatServer Durable Object（src/chatserver.js）
-   ├─ SQLite 儲存：使用者、聊天室、訊息、已讀進度、邀請碼
+   ├─ SQLite 儲存：使用者、聊天室、訊息、已讀進度、邀請碼、旅遊行程
    └─ WebSocket Hibernation：所有線上成員的即時連線
 ```
 
@@ -146,7 +190,8 @@ ChatServer Durable Object（src/chatserver.js）
 ```
 wrangler.jsonc        Cloudflare 設定（Worker、Durable Object、靜態資源）
 src/index.js          Worker 入口（路由轉送）
-src/chatserver.js     聊天伺服器：帳號、訊息、群組、WebSocket（Durable Object）
+src/chatserver.js     聊天伺服器：帳號、訊息、群組、旅程、WebSocket（Durable Object）
+src/trips.js          旅遊行程 AI 規劃（Claude → Workers AI → 基本整理）
 public/index.html     前端頁面骨架
 public/app.js         前端邏輯（登入、聊天、已讀、通知、貼圖…）
 public/style.css      LINE 風格樣式（桌面／手機自適應）
