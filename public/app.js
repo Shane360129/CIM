@@ -167,6 +167,7 @@ const state = {
   authMode: 'login',
   appInfo: null,
   sound: localStorage.getItem('cim_sound') !== '0',
+  soundKey: localStorage.getItem('cim_sound_key') || 'ding', // 選了哪一種提示音（清單在 SOUNDS）
   notify: localStorage.getItem('cim_notify') !== '0',
   notifDismissed: localStorage.getItem('cim_notif_dismissed') === '1',
   theme: localStorage.getItem('cim_theme') || 'auto',
@@ -770,7 +771,8 @@ function renderSettings() {
       state.sound = on;
       localStorage.setItem('cim_sound', on ? '1' : '0');
       if (on) ding();
-    }));
+    }),
+    setItem('提示音', soundOf(state.soundKey).name, openSoundPicker));
   if (pushSupported()) {
     notifGroup.append(
       switchItem('離線推播（網頁沒開也通知）', state.pushOn, async (on) => {
@@ -2192,28 +2194,84 @@ function showNotification(m, conv) {
   } catch {}
 }
 
+// 提示音：都是用瀏覽器現場合成的聲音，不用音檔。每一種是一串音：[幾秒後開始, 頻率, 長度, 其他]。
+// 其他可以寫：wave 波形（預設 sine）、to＋glide 在 glide 秒內滑到另一個頻率、vol 最大音量（預設 0.18）、attack 幾秒內到最大聲（預設 0.02）
+const SOUNDS = [
+  { key: 'ding', name: '叮咚', desc: '兩聲，先高後低', notes: [[0, 987.77, 0.1], [0.11, 783.99, 0.22]] },
+  { key: 'drop', name: '水滴', desc: '短短一聲「啵」，往上滑', notes: [[0, 520, 0.16, { to: 1400, glide: 0.09 }]] },
+  { key: 'bell', name: '鈴鐺', desc: '清脆的一聲，尾音比較長', notes: [[0, 1318.51, 0.9, { vol: 0.14, attack: 0.005 }], [0, 3639.1, 0.45, { vol: 0.05, attack: 0.005 }], [0, 7120, 0.2, { vol: 0.02, attack: 0.005 }]] },
+  { key: 'marimba', name: '木琴', desc: '三個音往上爬', notes: [[0, 1046.5, 0.2, { wave: 'triangle', attack: 0.006 }], [0.09, 1318.51, 0.2, { wave: 'triangle', attack: 0.006 }], [0.18, 1567.98, 0.3, { wave: 'triangle', attack: 0.006 }]] },
+  { key: 'bubble', name: '泡泡', desc: '「啵啵」兩聲，輕快', notes: [[0, 600, 0.08, { to: 950, glide: 0.06 }], [0.1, 800, 0.1, { to: 1350, glide: 0.07 }]] },
+  { key: 'knock', name: '輕敲', desc: '低低的兩下，像敲桌面，最不吵', notes: [[0, 380, 0.08, { wave: 'triangle', to: 240, glide: 0.06, vol: 0.26, attack: 0.004 }], [0.14, 380, 0.09, { wave: 'triangle', to: 230, glide: 0.07, vol: 0.26, attack: 0.004 }]] },
+  { key: 'chord', name: '和弦', desc: '三個音一起響，柔和', notes: [[0, 523.25, 0.7, { vol: 0.09, attack: 0.04 }], [0, 659.25, 0.7, { vol: 0.09, attack: 0.04 }], [0, 783.99, 0.7, { vol: 0.09, attack: 0.04 }]] },
+  { key: 'blip', name: '短嗶', desc: '很短的一聲', notes: [[0, 880, 0.12]] },
+];
+const soundOf = (key) => SOUNDS.find((s) => s.key === key) || SOUNDS[0];
+
 let audioCtx = null;
-function ding() {
+// 播提示音：沒指定就播設定裡選的那一種（新訊息、行事曆提醒、打開音效開關時都走這裡）
+function ding(key = state.soundKey) {
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
-    const t = audioCtx.currentTime;
-    beep(t, 987.77, 0.1);
-    beep(t + 0.11, 783.99, 0.22);
+    playSound(audioCtx, key, audioCtx.currentTime);
   } catch {}
 }
 
-function beep(start, freq, dur) {
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
-  osc.type = 'sine';
-  osc.frequency.value = freq;
+// 把某一種提示音排進 ctx 裡，從 t0 開始（回傳整段多長，秒）
+function playSound(ctx, key, t0) {
+  let end = 0;
+  for (const [at, freq, dur, opt] of soundOf(key).notes) { beep(ctx, t0 + at, freq, dur, opt); end = Math.max(end, at + dur); }
+  return end;
+}
+
+function beep(ctx, start, freq, dur, opt = {}) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = opt.wave || 'sine';
+  osc.frequency.setValueAtTime(freq, start);
+  if (opt.to) osc.frequency.exponentialRampToValueAtTime(opt.to, start + (opt.glide || dur));
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
+  gain.gain.exponentialRampToValueAtTime(opt.vol || 0.18, start + (opt.attack || 0.02));
   gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-  osc.connect(gain).connect(audioCtx.destination);
+  osc.connect(gain).connect(ctx.destination);
   osc.start(start);
   osc.stop(start + dur + 0.05);
+}
+
+// 選提示音：點一下馬上試聽並套用（點已經選的那個會再播一次）
+function openSoundPicker() {
+  const list = el('div', { class: 'tf-list', role: 'radiogroup', 'aria-label': '提示音' });
+  const render = () => {
+    list.textContent = '';
+    for (const s of SOUNDS) {
+      const active = state.soundKey === s.key;
+      list.append(el('button', {
+        type: 'button', role: 'radio', 'aria-checked': String(active), 'data-sound': s.key,
+        class: 'tf-row' + (active ? ' active' : ''),
+        onclick: () => choose(s.key),
+      },
+        el('div', { class: 'tf-main' },
+          el('div', { class: 'tf-name', text: s.name + (s.key === 'ding' ? '（預設）' : '') }),
+          el('div', { class: 'tf-desc', text: s.desc })),
+        el('span', { class: 'tf-check' }, icon('check', 14))));
+    }
+  };
+  const choose = (key) => {
+    state.soundKey = key;
+    localStorage.setItem('cim_sound_key', key);
+    ding(key);
+    renderSettings(); // 更新設定頁「提示音」欄位的值
+    render();
+  };
+  render();
+  const close = openModal(el('div', { class: 'modal modal-tf' },
+    el('div', { class: 'modal-title', text: '提示音' }),
+    el('div', { class: 'modal-body' },
+      el('p', { text: '點一下試聽並套用，只影響這台裝置。' + (state.sound ? '' : '「新訊息音效」現在是關的，要打開才會響。') }),
+      list),
+    el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-primary', text: '完成', onclick: () => close() }))));
 }
 
 /* ---------- 外觀（主題／字體／低調模式） ---------- */
