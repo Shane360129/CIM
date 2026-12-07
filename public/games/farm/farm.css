@@ -1,0 +1,211 @@
+/* 晴耕谷：遊戲頁面的樣式（跟聊天室的樣式完全分開） */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2a1f; color: #3b2f22;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; overscroll-behavior: none; }
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#ui { position: fixed; inset: 0; pointer-events: none; }
+#ui > * { pointer-events: auto; }
+.hidden { display: none !important; }
+
+/* 手機的虛擬搖桿和動作鈕（碰到螢幕才出現） */
+.stick { position: absolute; left: calc(22px + env(safe-area-inset-left)); bottom: calc(26px + env(safe-area-inset-bottom));
+  width: 124px; height: 124px; border-radius: 50%; background: rgba(255, 255, 255, .22); border: 2px solid rgba(255, 255, 255, .55); }
+.stick-knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%;
+  background: rgba(255, 255, 255, .8); border: 2px solid rgba(90, 70, 50, .5); will-change: transform; }
+.act-btn { position: absolute; right: calc(26px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom));
+  width: 84px; height: 84px; border-radius: 50%; border: 3px solid #fff; background: rgba(240, 150, 60, .88); color: #fff;
+  font: inherit; font-size: 18px; font-weight: 700; }
+.act-btn:active, .act-btn.down { background: rgba(200, 110, 30, .95); transform: scale(.95); }
+
+/* 範圍按鈕：電腦在快捷列右上方，手機在動作鈕上面 */
+.rangebtn { position: absolute; left: calc(50% + 150px); bottom: calc(70px + env(safe-area-inset-bottom)); padding: 6px 12px; border-radius: 999px;
+  border: 2px solid #5a3d22; background: #fffaf0; color: #5a3d22; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; box-shadow: 0 2px 0 rgba(90, 61, 34, .35); }
+.rangebtn:active { transform: translateY(1px); }
+@media (pointer: coarse) { .rangebtn { left: auto; right: calc(26px + env(safe-area-inset-right)); bottom: calc(136px + env(safe-area-inset-bottom)); }
+  #ui.lefty .rangebtn { right: auto; left: calc(26px + env(safe-area-inset-left)); } }
+
+/* 快捷列（階段 1 只是空格子，數字鍵可以切換） */
+.hotbar { position: absolute; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: flex; gap: 4px; padding: 5px; border-radius: 12px; background: rgba(120, 84, 50, .9); border: 2px solid #5a3d22;
+  max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none; }
+.hotbar::-webkit-scrollbar { display: none; }
+.slot { flex: none; width: 42px; height: 42px; border-radius: 8px; background: #f3e6c8; border: 2px solid #c9a877; position: relative;
+  font-size: 11px; color: #9a7a4c; padding: 1px 4px; }
+.slot.on { border-color: #e8872e; box-shadow: 0 0 0 2px rgba(255, 220, 120, .9); }
+@media (pointer: coarse) { .hotbar { bottom: auto; top: calc(10px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); transform: none; max-width: calc(100% - 110px); } }
+
+.toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px;
+  background: rgba(50, 38, 26, .86); color: #fff; font-size: 14px; pointer-events: none; }
+
+/* 階段 2：時鐘、連線狀態、聊天泡泡與表情、摘要面板 */
+.clock { position: absolute; left: calc(10px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); padding: 6px 12px; border-radius: 12px;
+  background: #f3e6c8; border: 2px solid #5a3d22; font-size: 14px; font-weight: 700; line-height: 1.35; }
+.clock small { display: block; font-weight: 400; font-size: 12px; color: #8a6a44; }
+.clock .net { color: #c0392b; }
+@media (pointer: coarse) { .hotbar { top: calc(64px + env(safe-area-inset-top)); } }
+.side { position: absolute; right: calc(10px + env(safe-area-inset-right)); top: calc(56px + env(safe-area-inset-top)); display: flex; flex-direction: column; gap: 6px; }
+.side button, .emotes button { width: 40px; height: 40px; border-radius: 50%; border: 2px solid #5a3d22; background: #f3e6c8; font-size: 18px; cursor: pointer; }
+.emotes { position: absolute; right: calc(58px + env(safe-area-inset-right)); top: calc(56px + env(safe-area-inset-top)); display: flex; gap: 4px; padding: 5px; border-radius: 24px; background: rgba(120, 84, 50, .9); }
+.say { position: absolute; left: 50%; bottom: calc(70px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 6px; width: min(420px, calc(100% - 24px)); }
+.say input { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 9px 12px; border-radius: 12px; border: 2px solid #5a3d22; background: #fffaf0; -webkit-user-select: text; user-select: text; }
+.say button, .card button { font: inherit; font-weight: 700; padding: 8px 16px; border-radius: 12px; border: 2px solid #5a3d22; background: #e8872e; color: #fff; cursor: pointer; }
+.card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(360px, calc(100% - 32px)); padding: 16px 18px; border-radius: 16px;
+  background: #f3e6c8; border: 3px solid #5a3d22; box-shadow: 0 8px 0 rgba(60, 40, 20, .25); }
+.card h2 { margin: 0 0 8px; font-size: 18px; }
+.card p { margin: 4px 0; font-size: 15px; line-height: 1.6; }
+.card .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.card button.ghost { background: #f3e6c8; color: #5a3d22; }
+
+/* 階段 3：建立角色／衣櫃 */
+.maker { position: absolute; right: 0; top: 0; bottom: 0; width: min(420px, 50%); overflow-y: auto; padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+  background: #f3e6c8; border-left: 3px solid #5a3d22; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+@media (max-width: 720px) { .maker { left: 0; top: 36%; width: auto; border-left: 0; border-top: 3px solid #5a3d22; border-radius: 16px 16px 0 0; } }
+.maker h2 { margin: 0 0 10px; font-size: 19px; }
+.mrow { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+/* 建角：現成的角色（橫的一排，可以左右滑） */
+.mhint { margin: 0 0 4px; font-size: 13px; color: #7a5a3a; }
+.mgallery { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; margin: 0 0 6px; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.mpreset { flex: none; width: 74px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 2px 6px; border: 2px solid #5a3d22; border-radius: 10px; background: #fffaf0; color: #5a3d22; font: inherit; font-size: 12px; line-height: 1.2; cursor: pointer; scroll-snap-align: start; }
+.mpreset canvas { width: 60px; height: 68px; image-rendering: crisp-edges; image-rendering: pixelated; }
+.mpreset.on { background: #ffd76a; }
+/* 我的穿搭：跟現成角色一樣的小圖，右上角一個刪掉的叉叉 */
+.moutfit { position: relative; flex: none; }
+.mdel { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid #5a3d22; background: #fff; color: #5a3d22; font: inherit; font-size: 11px; line-height: 1; cursor: pointer; }
+.mdel:disabled { opacity: .4; }
+.mrow.sub { margin-top: -2px; }
+.mrow.actions { flex-wrap: wrap; margin-top: 14px; }
+.mlabel { flex: none; width: 3.2em; font-weight: 700; font-size: 14px; }
+.mname { flex: 1; text-align: center; font-size: 15px; }
+.marrow, .mbtn { font: inherit; border: 2px solid #5a3d22; background: #fffaf0; color: #5a3d22; border-radius: 10px; cursor: pointer; }
+.marrow { width: 40px; height: 36px; font-size: 14px; }
+.mbtn { padding: 8px 14px; font-weight: 700; font-size: 15px; }
+.mbtn.on { background: #ffd76a; }
+.mbtn.go { background: #e8872e; color: #fff; margin-left: auto; }
+.swatches { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #5a3d22; padding: 0; cursor: pointer; }
+.swatch.on { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #e8872e; }
+.minput, .oinput { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 10px; border: 2px solid #5a3d22; background: #fffaf0; -webkit-user-select: text; user-select: text; }
+
+/* 階段 4：錢、體力、背包、面板、物品圖示 */
+.chips { position: absolute; left: calc(10px + env(safe-area-inset-left)); top: calc(62px + env(safe-area-inset-top)); display: flex; gap: 6px; align-items: center; }
+.chip { padding: 5px 10px; border-radius: 999px; background: #f3e6c8; border: 2px solid #5a3d22; font: inherit; font-size: 14px; font-weight: 700; color: #3b2f22; display: inline-flex; align-items: center; gap: 4px; }
+button.chip { cursor: pointer; }
+.ebar { display: inline-block; width: 64px; height: 10px; border-radius: 5px; background: #d9c7a0; overflow: hidden; }
+.ebar i { display: block; height: 100%; background: #6fbf5a; }
+.chip.low .ebar i { background: #e5484d; }
+@media (pointer: coarse) { .hotbar { top: calc(108px + env(safe-area-inset-top)); } }
+.slot { display: flex; align-items: center; justify-content: center; padding: 0; }
+.slot .num { position: absolute; left: 3px; top: 1px; font-size: 10px; color: #b89a6a; }
+.icon { display: inline-block; background-repeat: no-repeat; }
+.icon.pixel { image-rendering: crisp-edges; image-rendering: pixelated; } /* LPC 像素圖放大時不要糊掉 */
+.iicon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; }
+.iicon .over { position: absolute; left: 50%; top: 56%; transform: translate(-50%, -50%); }
+.ifallback { font-size: 15px; font-weight: 700; color: #5a3d22; }
+.count { position: absolute; right: 2px; bottom: 0; font-size: 11px; font-weight: 700; color: #3b2f22; text-shadow: 0 0 2px #fff, 0 0 2px #fff; }
+.qual { position: absolute; left: 2px; bottom: 0; font-size: 11px; }
+.q1 { color: #9aa3ad; } .q2 { color: #e0a81e; } .q3 { color: #c05ad8; } .q4 { color: #e5484d; }
+.panel { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100% - 20px)); max-height: calc(100% - 40px); overflow-y: auto; padding: 14px 16px;
+  border-radius: 16px; background: #f3e6c8; border: 3px solid #5a3d22; box-shadow: 0 8px 0 rgba(60, 40, 20, .25); touch-action: pan-y; }
+.phead { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.phead h2 { margin: 0; font-size: 18px; flex: 1; } .panel h3 { margin: 10px 0 4px; font-size: 15px; }
+.phead .money { font-weight: 700; }
+.pclose { width: 34px; height: 34px; border-radius: 50%; border: 2px solid #5a3d22; background: #fffaf0; font-size: 15px; cursor: pointer; }
+.hint { margin: 4px 0; font-size: 13.5px; color: #6b5536; line-height: 1.5; }
+.grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin: 8px 0; }
+@media (min-width: 520px) { .grid { grid-template-columns: repeat(10, 1fr); } }
+.panel { width: min(520px, calc(100% - 20px)); }
+.cell { position: relative; aspect-ratio: 1; border-radius: 8px; background: #fffaf0; border: 2px solid #c9a877; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.cell.hot { background: #fbefcf; } .cell.on { border-color: #e8872e; box-shadow: 0 0 0 2px rgba(255, 220, 120, .9); }
+.shoplist { display: flex; flex-direction: column; gap: 4px; }
+.shoprow { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 10px; background: #fffaf0; border: 1px solid #dcc79c; font-size: 14px; }
+.sname { font-weight: 700; flex: none; width: 6.2em; } .sdesc { flex: 1; font-size: 12px; color: #7a6548; } .sprice { flex: none; font-weight: 700; }
+.pbtn { font: inherit; font-size: 13px; font-weight: 700; padding: 5px 9px; border-radius: 8px; border: 2px solid #5a3d22; background: #e8872e; color: #fff; cursor: pointer; }
+.pbtn:disabled { background: #d9c7a0; color: #8a7a5c; border-color: #b8a47c; cursor: default; }
+
+/* 階段 5：釣魚小遊戲 */
+.fishgame { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); width: min(340px, calc(100% - 40px)); padding: 12px 14px; border-radius: 14px; background: #f3e6c8; border: 3px solid #5a3d22; pointer-events: none; }
+.fglabel { font-weight: 700; font-size: 15px; text-align: center; margin-bottom: 8px; }
+.fgbar { position: relative; height: 26px; border-radius: 13px; background: #7cc6e6; border: 2px solid #5a3d22; overflow: hidden; }
+.fgzone { position: absolute; top: 0; bottom: 0; background: #6fbf5a; }
+.fgneedle { position: absolute; top: -2px; bottom: -2px; width: 6px; margin-left: -3px; border-radius: 3px; background: #e5484d; border: 1px solid #5a3d22; }
+
+.prow { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pbtn.eat { margin-top: 6px; }
+/* 背包裡的穿搭：小頭像＋名字，現在穿著的那套是黃色 */
+.pbtn.ofit { display: inline-flex; align-items: center; gap: 4px; background: #fffaf0; color: #5a3d22; padding: 3px 9px 3px 4px; }
+.pbtn.ofit.on { background: #ffd76a; }
+.pbtn.ofit canvas { width: 26px; height: 26px; border-radius: 6px; background: #f3e6c8; }
+
+.chip.hp .ebar i { background: #e5484d; }
+
+/* 階段 6：對話框 */
+.dialog { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(620px, calc(100% - 20px)); display: flex; gap: 12px; padding: 12px 14px;
+  border-radius: 16px; background: #f3e6c8; border: 3px solid #5a3d22; box-shadow: 0 8px 0 rgba(60, 40, 20, .25); z-index: 5; }
+.dface { flex: none; width: 96px; height: 96px; border-radius: 12px; background: #e3d2a8; border: 2px solid #5a3d22; display: flex; align-items: flex-end; justify-content: center; overflow: hidden; }
+.dbody { flex: 1; min-width: 0; } .dbody h2 { margin: 0; font-size: 17px; display: inline-block; } .dsub { margin-left: 8px; color: #8a6a44; font-size: 13px; }
+.dtext { margin: 6px 0 8px; min-height: 3.2em; font-size: 15.5px; line-height: 1.6; }
+.dialog .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.dialog button { font: inherit; font-weight: 700; padding: 7px 14px; border-radius: 12px; border: 2px solid #5a3d22; background: #e8872e; color: #fff; cursor: pointer; }
+.dialog button.ghost { background: #f3e6c8; color: #5a3d22; }
+@media (max-width: 520px) { .dface { width: 68px; height: 68px; } }
+.dialog.noface .dface { display: none; } .dialog.noface .dtext { font-style: italic; color: #6a4a2a; } /* 旁白 */
+
+/* 階段 6c：劇情的淡出旁白、節慶小遊戲 */
+.fade { position: absolute; inset: 0; background: #1d1712; color: #f3e6c8; display: flex; align-items: center; justify-content: center; padding: 24px; font-size: 18px; line-height: 1.8; text-align: center; opacity: 0; transition: opacity .4s; pointer-events: none; z-index: 6; }
+.fade.on { opacity: 1; }
+.timer { position: absolute; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); padding: 6px 16px; border-radius: 999px; background: #f3e6c8; border: 2px solid #5a3d22; font-weight: 700; font-size: 16px; }
+
+.frow { width: 100%; text-align: left; font: inherit; cursor: pointer; flex-wrap: wrap; } .frow.on { border-color: #e8872e; background: #fff3d6; } .frow .sname { width: auto; min-width: 8em; }
+
+.cell.unknown .icon, .cell.unknown .ifallback { filter: brightness(0); opacity: .28; } span.cell { cursor: default; }
+
+/* 階段 9：新手教學提示、設定面板、字體大小、左手模式 */
+.guide { position: absolute; left: calc(10px + env(safe-area-inset-left)); top: calc(100px + env(safe-area-inset-top)); max-width: min(300px, calc(100% - 70px)); padding: 5px 10px; border-radius: 10px;
+  background: rgba(255, 250, 235, .92); border: 2px solid #c79a3c; color: #5a3d22; font: inherit; font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; }
+.setrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-bottom: 1px dashed #dcc79c; }
+.setlabel { flex: 1 1 150px; font-size: 14px; font-weight: 700; }
+.setlabel small { display: block; font-weight: 400; font-size: 12px; color: #8a6a44; }
+.setrow input[type=range] { width: 150px; accent-color: #e8872e; }
+.seg { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.seg button { font: inherit; font-size: 13px; padding: 5px 9px; border-radius: 8px; border: 2px solid #5a3d22; background: #f3e6c8; color: #5a3d22; cursor: pointer; }
+.seg button.on { background: #e8872e; color: #fff; }
+#ui.font-s .panel, #ui.font-s .card, #ui.font-s .dialog, #ui.font-s .guide, #ui.font-s .clock { zoom: .9; }
+#ui.font-l .panel, #ui.font-l .card, #ui.font-l .dialog, #ui.font-l .guide, #ui.font-l .clock { zoom: 1.18; }
+#ui.lefty .stick { left: auto; right: calc(22px + env(safe-area-inset-right)); }
+#ui.lefty .act-btn { right: auto; left: calc(26px + env(safe-area-inset-left)); }
+@media (pointer: coarse) { .guide { top: calc(166px + env(safe-area-inset-top)); } }
+
+/* 地圖面板：一排地圖的名字、縮小的地圖 */
+.panel.mappanel { width: min(760px, calc(100% - 20px)); }
+.maptabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
+.maptabs button { font: inherit; font-size: 13px; font-weight: 700; padding: 4px 9px; border-radius: 8px; border: 2px solid #5a3d22; background: #fffaf0; color: #5a3d22; cursor: pointer; }
+.maptabs button.me::after { content: " ●"; color: #e8872e; }
+.maptabs button.on { background: #ffd76a; }
+.mapcv { display: block; margin: 0 auto; border-radius: 8px; border: 2px solid #5a3d22; background: #5f9c4a; }
+.mapwhere span { display: inline-block; margin-right: 1.6em; }
+.maplegend { font-size: 12px; }
+
+/* 右邊那排按鈕：畫面不夠高（手機橫放）就排成兩排，不會壓到動作鈕；地圖面板改成名字在左、地圖在右，地圖才畫得大 */
+@media (max-height: 520px) {
+  .side { display: grid; grid-auto-flow: column; grid-template-rows: repeat(3, auto); direction: rtl; }
+  .emotes { right: calc(104px + env(safe-area-inset-right)); }
+  .panel.mappanel { display: grid; grid-template-columns: 174px 1fr; grid-template-areas: "head head" "tabs map" "where map"; grid-template-rows: auto auto 1fr; column-gap: 12px; align-items: start; max-height: calc(100% - 12px); padding: 8px 14px 10px; }
+  .mappanel .phead { grid-area: head; margin-bottom: 4px; } .maptabs { grid-area: tabs; } .mapcv { grid-area: map; } .mappanel .hint { grid-area: where; } .mappanel .maplegend { display: none; }
+}
+/* 直的手機：快捷列排成兩排（一排五格），十格都看得到，不用左右滑 */
+@media (pointer: coarse) and (min-height: 521px) {
+  .hotbar { flex-wrap: wrap; width: 244px; max-width: none; overflow: visible; }
+  .guide { top: calc(214px + env(safe-area-inset-top)); }
+}
+/* 手機橫放：快捷列放回下面中間（搖桿和動作鈕之間），不會擋到畫面中間的人；教學提示回到錢和體力的下面 */
+@media (pointer: coarse) and (max-height: 520px) {
+  /* 搖桿比動作鈕寬，所以快捷列往右偏一點，剛好夾在兩者中間（一般的手機十格都放得下，更窄的才要左右滑） */
+  .hotbar { top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); left: calc(50% + 18px); transform: translateX(-50%); max-width: calc(100% - 264px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
+  #ui.lefty .hotbar { left: calc(50% - 18px); }
+  .guide { top: calc(100px + env(safe-area-inset-top)); }
+  .say { bottom: calc(66px + env(safe-area-inset-bottom)); }
+  .side { top: calc(50px + env(safe-area-inset-top)); }
+  .rangebtn { right: calc(122px + env(safe-area-inset-right)); bottom: calc(72px + env(safe-area-inset-bottom)); }
+  #ui.lefty .rangebtn { right: auto; left: calc(122px + env(safe-area-inset-left)); }
+}

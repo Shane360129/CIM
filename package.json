@@ -11,6 +11,7 @@
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {
+    "sharp": "^0.35.5",
     "wrangler": "^4.0.0"
   }
 }
