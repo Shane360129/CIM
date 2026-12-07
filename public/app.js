@@ -187,6 +187,7 @@ const state = {
   stickerMap: new Map(),      // sticker id -> data URL
   toolTab: 'shopping',
   toolsOpen: false,          // 聊天室小工具彈窗是否開著（決定要不要即時重畫）
+  toolConv: null,            // 小工具是從哪個聊天室打開的（行事曆顯示「我的行事曆」用）
   foodGroups: null,          // 「今天吃什麼」勾選的類別（懶載入自 localStorage）
   trips: [],                  // 旅遊行程清單（摘要）
   currentTrip: null,          // 正在看的旅程 id
@@ -787,6 +788,12 @@ function renderSettings() {
         renderSettings();
       })),
     typefaceSettingItem()));
+
+  // 我的行事曆（LINE 行事曆 bot 的 iCal 網址）
+  box.append(el('div', { class: 'set-group' },
+    el('div', { class: 'set-group-title', text: '我的行事曆' }),
+    setItem('📗 連結 LINE 行事曆', null, extCalModal),
+    el('div', { class: 'set-note', text: '連結後，在聊天室選單的「行事曆」看得到自己的行程；每個聊天室可以各自決定要不要開放給成員看（成員只看得到標題和時間）。' })));
 
   // 加入主畫面
   if (canInstall()) {
@@ -1648,7 +1655,7 @@ function chatFeatureItems(conv, close) {
     item('🎮', '小遊戲', '圈圈叉叉、五子棋、2048、數獨…開在另一個頁面，大家一起玩', () => openGames(conv)),
     item('✈️', '旅遊行程', '一起排行程、記帳、整理行李，聊天室成員都能編輯', () => openChatTrips(conv)),
     item('✅', '待辦清單', '要做的、要買的，成員都看得到', () => openToolsModal('shopping')),
-    item('📅', '行事曆', '生日、聚餐、提醒，到時通知大家', () => openToolsModal('calendar')),
+    item('📅', '行事曆', '生日、聚餐、提醒，到時通知大家', () => openToolsModal('calendar', conv)),
   ];
 }
 
@@ -2058,6 +2065,7 @@ function handleWsEvent(ev) {
     case 'pin': handlePin(ev); break;
     case 'shopping-changed': if (state.toolsOpen && state.toolTab === 'shopping') renderShopping(); break;
     case 'events-changed': if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); break;
+    case 'ext-calendar-changed': if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); break;
     case 'event-reminder': handleEventReminder(ev); break;
     case 'trips-changed': handleTripsChanged(ev); break;
   }
@@ -3273,8 +3281,10 @@ async function openConvAt(convId, mid) {
 
 // 待辦與行事曆從獨立分頁搬進聊天室：面板平常收在 #tools-holder，
 // 開啟時整塊搬進彈窗（節點不重建，綁好的事件與捲動位置都留著）。
-function openToolsModal(tab) {
+// conv：從哪個聊天室打開（行事曆會多顯示「我的行事曆」和成員開放給這裡的行程）
+function openToolsModal(tab, conv = null) {
   if (state.toolsOpen) return;
+  state.toolConv = conv;
   const panel = $('tools-panel');
   const close = openModal(
     el('div', { class: 'modal modal-tools' },
@@ -3284,6 +3294,7 @@ function openToolsModal(tab) {
         el('button', { class: 'btn btn-ghost', text: '關閉', onclick: () => close() }))),
     () => {
       state.toolsOpen = false;
+      state.toolConv = null;
       $('tools-holder').append(panel); // 收回暫存區，下次還能再開
     });
   state.toolsOpen = true;
@@ -3357,7 +3368,13 @@ function eventRow(ev2, isPast) {
 
 async function renderCalendar() {
   try {
-    const data = await api('/api/events');
+    const conv = state.toolConv;
+    // 家庭行事曆和「我的行事曆」一起抓，畫面一次換好（不會先閃一半）
+    const [data, ext] = await Promise.all([
+      api('/api/events'),
+      conv ? api(`/api/conversations/${conv.id}/ext-calendar`).catch(() => null) : null,
+    ]);
+    if (state.toolConv !== conv) return; // 抓的期間換了聊天室或關掉了
     const box = $('event-list');
     box.textContent = '';
     const todayStart = new Date();
@@ -3366,13 +3383,13 @@ async function renderCalendar() {
     const past = data.events.filter((e) => e.remindAt < todayStart.getTime()).slice(-3).reverse();
     if (!upcoming.length && !past.length) {
       box.append(el('div', { class: 'list-empty', text: '還沒有任何事項。\n加入生日、聚餐、繳費提醒，到時全家都會收到通知！' }));
-      return;
     }
     for (const e of upcoming) box.append(eventRow(e, false));
     if (past.length) {
       box.append(el('div', { class: 'list-section', text: '已過去' }));
       for (const e of past) box.append(eventRow(e, true));
     }
+    if (conv && ext) box.append(extCalendarsSection(conv, ext));
   } catch (e) { toast(e.message); }
 }
 
@@ -3433,6 +3450,160 @@ function handleEventReminder(ev) {
     } catch {}
   }
   if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar();
+}
+
+/* ---------- 我的行事曆（LINE 行事曆 bot 的 iCal，只能看）---------- */
+
+const ymdDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+
+function agoText(ms) {
+  if (!ms) return '還沒同步';
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return '剛剛同步';
+  if (min < 60) return `${min} 分鐘前同步`;
+  const h = Math.round(min / 60);
+  return h < 24 ? `${h} 小時前同步` : `${Math.round(h / 24)} 天前同步`;
+}
+
+// 一筆外部行程：日期、標題、時間（跨天顯示期間）；自己的行程多顯示說明。沒有刪除鈕（要改請到原本的行事曆）
+function extEventRow(e) {
+  const d = ymdDate(e.startDate);
+  const parts = [`週${WEEKDAYS[d.getDay()]}`];
+  if (e.endDate !== e.startDate) {
+    const end = ymdDate(e.endDate);
+    parts.push(`到 ${end.getMonth() + 1}/${end.getDate()}`);
+  }
+  if (e.allDay) parts.push('全天');
+  else if (e.startTime) parts.push(e.endTime && e.endDate === e.startDate ? `${e.startTime}–${e.endTime}` : e.startTime);
+  if (e.description) parts.push(e.description);
+  return el('div', { class: 'eitem extcal-item' },
+    el('div', { class: 'edate' },
+      el('div', { class: 'em', text: `${d.getMonth() + 1}月` }),
+      el('div', { class: 'ed', text: String(d.getDate()) })),
+    el('div', { class: 'emain' },
+      el('div', { class: 'etitle', text: e.title }),
+      el('div', { class: 'esub', text: parts.join(' · ') })));
+}
+
+// 聊天室行事曆下面的區塊：我的行事曆（含開放開關）＋成員開放給這裡的行事曆
+function extCalendarsSection(conv, data) {
+  const wrap = el('div', { class: 'extcal' });
+  if (!data.linked) {
+    wrap.append(el('button', {
+      class: 'extcal-link', type: 'button', text: '📗 連結我的 LINE 行事曆，在這裡看自己的行程 ›',
+      onclick: () => extCalModal(),
+    }));
+  }
+  for (const cal of data.calendars) {
+    wrap.append(el('div', {
+      class: 'list-section extcal-head',
+      text: cal.mine ? '📗 我的行事曆' : `📗 ${nameOf(cal.ownerId, cal.ownerName)} 的行事曆`,
+    }));
+    if (cal.mine) {
+      if (!isMemo(conv)) {
+        wrap.append(switchItem('讓這個聊天室的成員也看得到（只有標題和時間）', !!cal.sharedHere, async (on) => {
+          try {
+            await api(`/api/conversations/${conv.id}/ext-calendar`, { method: 'PUT', body: { on } });
+            toast(on ? '已開放給這個聊天室' : '已取消開放');
+          } catch (e) { toast(e.message); }
+          renderCalendar();
+        }));
+      }
+      wrap.append(el('div', {
+        class: 'extcal-note' + (cal.error ? ' warn' : ''),
+        text: [
+          isMemo(conv) ? '只有你看得到' : cal.sharedHere ? '這個聊天室的成員也看得到標題和時間' : '只有你看得到',
+          agoText(cal.fetchedAt),
+          cal.error ? `⚠️ ${cal.error}` : '',
+        ].filter(Boolean).join(' · '),
+      }));
+    } else {
+      wrap.append(el('div', { class: 'extcal-note', text: `${nameOf(cal.ownerId, cal.ownerName)} 開放給這個聊天室 · ${agoText(cal.fetchedAt)}` }));
+    }
+    if (!cal.events.length) wrap.append(el('div', { class: 'extcal-empty', text: '接下來 90 天沒有行程' }));
+    for (const e of cal.events) wrap.append(extEventRow(e));
+  }
+  return wrap;
+}
+
+// 設定 → 我的行事曆：連結（貼 LINE bot「匯出」的網址）、同步、取消連結、看開放給哪些聊天室
+async function extCalModal() {
+  const body = el('div', { class: 'modal-body extcal-modal' });
+  const close = openModal(el('div', { class: 'modal' },
+    el('div', { class: 'modal-title', text: '📗 我的行事曆' }),
+    body,
+    el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', text: '關閉', onclick: () => close() }))));
+  const after = () => { if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); };
+
+  const render = (st) => {
+    body.textContent = '';
+    if (!st.linked) {
+      const input = el('input', {
+        placeholder: 'https://…cloudfunctions.net/exportIcal?uid=…&token=…',
+        autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
+      });
+      const err = el('div', { class: 'modal-error hidden' });
+      const btn = el('button', { class: 'btn btn-primary btn-block', type: 'button', text: '連結' });
+      btn.addEventListener('click', async () => {
+        if (!input.value.trim()) { input.focus(); return; }
+        btn.disabled = true;
+        btn.textContent = '讀取行事曆中…';
+        err.classList.add('hidden');
+        try {
+          const st2 = await api('/api/ext-calendar', { method: 'PUT', body: { url: input.value.trim() } });
+          toast(`已連結，讀到 ${st2.count} 筆行程`);
+          render(st2);
+          after();
+        } catch (e) {
+          err.textContent = e.message;
+          err.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = '連結';
+        }
+      });
+      body.append(
+        el('p', { text: '在 LINE 對你的行事曆 bot 傳「匯出」，把它回給你的網址整個貼在下面。' }),
+        input, err, btn,
+        el('p', { class: 'extcal-warn', text: '⚠️ 這個網址等於整本行事曆的鑰匙。它只存在伺服器，不會給任何人看到（之後連你自己也只看得到遮住的版本），也不會進管理員的備份。請不要把它貼到聊天室。' }));
+      return;
+    }
+    const shareNames = st.shares
+      .map((id) => (state.convs || []).find((c) => c.id === id))
+      .filter(Boolean).map((c) => convTitle(c));
+    const syncBtn = el('button', { class: 'btn btn-ghost', type: 'button', text: '🔄 立即同步' });
+    syncBtn.addEventListener('click', async () => {
+      syncBtn.disabled = true;
+      try {
+        const st2 = await api('/api/ext-calendar/refresh', { method: 'POST' });
+        toast(st2.error ? st2.error : `已同步，${st2.count} 筆行程`);
+        render(st2);
+        after();
+      } catch (e) { toast(e.message); syncBtn.disabled = false; }
+    });
+    const unlinkBtn = el('button', { class: 'btn btn-ghost btn-danger-text', type: 'button', text: '取消連結' });
+    unlinkBtn.addEventListener('click', async () => {
+      if (!(await confirmModal('取消連結', '取消後伺服器會刪掉這個網址和讀到的行程，開放給聊天室的設定也一起取消。要再用就重新貼一次網址。', true))) return;
+      try {
+        render(await api('/api/ext-calendar', { method: 'DELETE' }));
+        toast('已取消連結');
+        after();
+      } catch (e) { toast(e.message); }
+    });
+    body.append(
+      el('div', { class: 'extcal-status' },
+        el('div', { class: 'extcal-ok', text: `✅ 已連結（${st.count} 筆行程 · ${agoText(st.fetchedAt)}）` }),
+        el('div', { class: 'extcal-url', text: st.url }),
+        st.error ? el('div', { class: 'extcal-note warn', text: `⚠️ 上次同步失敗：${st.error}` }) : null),
+      el('div', { class: 'extcal-btns' }, syncBtn, unlinkBtn),
+      el('div', { class: 'list-section', text: '開放給這些聊天室（成員看得到標題和時間）' }),
+      shareNames.length
+        ? el('div', { class: 'extcal-shares' }, ...shareNames.map((n) => el('div', { class: 'extcal-share', text: `💬 ${n}` })))
+        : el('div', { class: 'extcal-note', text: '還沒有開放給任何聊天室：只有你自己看得到。' }),
+      el('p', { class: 'extcal-note', text: '要開放或取消：到那個聊天室的選單 →「📅 行事曆」，切換「讓這個聊天室的成員也看得到」。' }));
+  };
+
+  try { render(await api('/api/ext-calendar')); } catch (e) { toast(e.message); close(); }
 }
 
 /* ---------- 旅遊行程（獨立頁面）---------- */

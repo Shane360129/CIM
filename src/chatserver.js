@@ -44,6 +44,7 @@ import {
   planTrip, parseTripText, normalizePlan, keepFromPlan, MAX_TRIP_TEXT, MAX_BATCH, CURRENCIES,
   mergePacking, mergeExpenses,
 } from '../public/trip-rules.js';
+import { parseIcs, normalizeIcalUrl, maskIcalUrl, twToday, addDays as addDateDays, MAX_ICS_BYTES } from './ical.js';
 
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 60; // 60 天未使用即需重新登入
 const UNSEND_WINDOW = 1000 * 60 * 60 * 24; // 送出後 24 小時內可收回
@@ -712,6 +713,34 @@ ALTER TABLE trips ADD COLUMN updated_by INTEGER;
 CREATE INDEX IF NOT EXISTS idx_trips_conv ON trips (conversation_id);
 `;
 
+// v33：我的行事曆（外部 iCal，例如 LINE 行事曆 bot「匯出」的網址）。
+// ext_calendars：每人一份；url 等同整本行事曆的鑰匙，只在伺服器用，不回傳、不進備份。
+//   cache＝解析好的行程（JSON）；fetched_at＝最後成功讀到的時間；checked_at＝最後一次去讀（不論成敗）。
+// ext_calendar_shares：本人開放給哪些聊天室（成員只看得到標題和時間）。只新增表，不動既有資料。
+const SCHEMA_V33 = `
+CREATE TABLE IF NOT EXISTS ext_calendars (
+  user_id INTEGER PRIMARY KEY,
+  url TEXT NOT NULL,
+  cache TEXT,
+  fetched_at INTEGER,
+  checked_at INTEGER,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ext_calendar_shares (
+  user_id INTEGER NOT NULL,
+  conversation_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_extcal_shares_conv ON ext_calendar_shares (conversation_id);
+`;
+const EXT_CAL_TTL = 10 * 60 * 1000;   // 行程快取 10 分鐘，過了有人打開才重新讀
+const EXT_CAL_MIN_GAP = 20 * 1000;    // 手動同步、重新連結：同一人 20 秒內只讀一次
+const EXT_CAL_TIMEOUT = 8000;         // 讀行事曆最多等 8 秒
+const EXT_CAL_DAYS = 90;              // 聊天室裡顯示今天起 90 天內的行程
+const EXT_CAL_LIST_MAX = 80;          // 每份行事曆最多顯示幾筆
+
 // 訊息中的網址：http(s):// 或 www. 開頭，遇到空白、引號或中文標點即結束
 // （與前端 public/app.js 的 URL_RE / trimUrlTail 保持一致）
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'`\u3000、，。！？：；（）「」『』【】《》〈〉…]+/i;
@@ -1039,6 +1068,10 @@ export class ChatServer {
         this.sql.exec(SCHEMA_V32);
         this.setSetting('schema_version', '32');
       }
+      if (v < 33) {
+        this.sql.exec(SCHEMA_V33);
+        this.setSetting('schema_version', '33');
+      }
       // 旅程表後來加的欄位：舊資料庫補上（CREATE TABLE IF NOT EXISTS 不會改到已存在的表）
       const tripCols = this.sql.exec(`SELECT * FROM trips LIMIT 0`).columnNames;
       for (const [col, type] of [['form_start', 'TEXT'], ['form_days', 'INTEGER'], ['expenses', 'TEXT'], ['packing_state', 'TEXT']]) {
@@ -1137,6 +1170,18 @@ export class ChatServer {
     }
     if ((m = pathname.match(/^\/api\/events\/(\d+)$/)) && method === 'DELETE')
       return this.deleteEvent(me, +m[1]);
+
+    // 我的行事曆（外部 iCal）：本人連結／同步／取消；聊天室裡看行程、開放給成員
+    if (pathname === '/api/ext-calendar') {
+      if (method === 'GET') return json(this.extCalState(me));
+      if (method === 'PUT') return this.setExtCal(request, me);
+      if (method === 'DELETE') return this.deleteExtCal(me);
+    }
+    if (method === 'POST' && pathname === '/api/ext-calendar/refresh') return this.refreshExtCalNow(me);
+    if ((m = pathname.match(/^\/api\/conversations\/(\d+)\/ext-calendar$/))) {
+      if (method === 'GET') return this.convExtCalendars(me, +m[1]);
+      if (method === 'PUT') return this.setExtCalShare(request, me, +m[1]);
+    }
 
     if (pathname === '/api/trips') {
       if (method === 'GET') return this.listTrips(me);
@@ -2219,6 +2264,12 @@ export class ChatServer {
     this.sql.exec(
       `DELETE FROM members WHERE conversation_id = ? AND user_id = ?`, conversationId, me.id);
     const remaining = this.memberIds(conversationId);
+    // 離開的人開放給這裡的行事曆一併收回；聊天室沒人了就全部清掉
+    if (remaining.length) {
+      this.sql.exec(`DELETE FROM ext_calendar_shares WHERE conversation_id = ? AND user_id = ?`, conversationId, me.id);
+    } else {
+      this.sql.exec(`DELETE FROM ext_calendar_shares WHERE conversation_id = ?`, conversationId);
+    }
     this.closeFarmSockets(me.id, conversationId);
     // ▼ 小遊戲（只有 CIM 有；搬到朋友的版本時整段拿掉）
     this.closeGameSockets(me.id, conversationId);
@@ -2607,6 +2658,196 @@ export class ChatServer {
     this.scheduleNextAlarm();
   }
 
+  // ---------- 我的行事曆（外部 iCal，例如 LINE 行事曆 bot）----------
+  // 網址只存在伺服器：回傳給本人的是遮蔽版，別人完全拿不到；備份匯出也不含這兩張表。
+  // 本人在任何聊天室都看得到自己的行程（含說明）；開放給某個聊天室後，那裡的成員看得到標題和時間。
+
+  extCalRow(userId) {
+    return this.sql.exec(`SELECT * FROM ext_calendars WHERE user_id = ?`, userId).toArray()[0] || null;
+  }
+
+  extCalTestPort() {
+    const p = Number(this.env && this.env.EXT_CAL_TEST_PORT);
+    return Number.isInteger(p) && p > 0 ? p : null;
+  }
+
+  // 讀網址 → 解析好的行程。不跟轉址（轉址就算失敗），最多讀 1MB、等 8 秒
+  async fetchIcal(href) {
+    let resp;
+    try {
+      resp = await fetchWithTimeout(href, EXT_CAL_TIMEOUT, { redirect: 'manual', headers: { accept: 'text/calendar' } });
+    } catch {
+      throw new HttpError(502, '讀不到行事曆（連線逾時或失敗），請稍後再試');
+    }
+    if (resp.status === 403 || resp.status === 400) {
+      try { await resp.body?.cancel(); } catch {}
+      throw new HttpError(400, '行事曆拒絕讀取：網址的 token 不對或已經換過，請在 LINE 重新傳「匯出」拿新網址');
+    }
+    if (resp.status !== 200 || !resp.body) {
+      try { await resp.body?.cancel(); } catch {}
+      throw new HttpError(502, `讀不到行事曆（HTTP ${resp.status}），請稍後再試`);
+    }
+    const bytes = await readCapped(resp.body, MAX_ICS_BYTES + 1);
+    if (bytes.byteLength > MAX_ICS_BYTES) throw new HttpError(400, '行事曆檔案太大（超過 1MB）');
+    const text = new TextDecoder().decode(bytes);
+    if (!/BEGIN:VCALENDAR/i.test(text)) throw new HttpError(400, '這個網址回傳的不是行事曆（.ics）');
+    return parseIcs(text);
+  }
+
+  // 快取過期才重新讀（force：手動同步，但同一人 20 秒內只讀一次）。讀失敗保留舊的行程、記下錯誤。
+  async refreshExtCal(row, force = false) {
+    const gap = Date.now() - (row.checked_at || 0);
+    if (gap < (force ? EXT_CAL_MIN_GAP : EXT_CAL_TTL)) return row;
+    this.extCalInflight ||= new Map();
+    let p = this.extCalInflight.get(row.user_id);
+    if (!p) {
+      p = (async () => {
+        let events = null;
+        let error = null;
+        try { events = await this.fetchIcal(row.url); } catch (e) {
+          error = e instanceof HttpError ? e.message : '讀不到行事曆，請稍後再試';
+        }
+        const now = Date.now();
+        // 讀的期間本人可能已經取消連結或換了網址：網址一樣才寫回
+        const rows = events
+          ? this.sql.exec(`UPDATE ext_calendars SET cache = ?, fetched_at = ?, checked_at = ?, error = NULL
+               WHERE user_id = ? AND url = ? RETURNING *`, JSON.stringify(events), now, now, row.user_id, row.url).toArray()
+          : this.sql.exec(`UPDATE ext_calendars SET checked_at = ?, error = ?
+               WHERE user_id = ? AND url = ? RETURNING *`, now, error, row.user_id, row.url).toArray();
+        return rows[0] || null;
+      })().finally(() => this.extCalInflight.delete(row.user_id));
+      this.extCalInflight.set(row.user_id, p);
+    }
+    return (await p) || this.extCalRow(row.user_id);
+  }
+
+  // 本人開放的聊天室（自己還在裡面的才算）
+  extCalShareIds(userId) {
+    return this.sql
+      .exec(`SELECT s.conversation_id AS id FROM ext_calendar_shares s
+             JOIN members m ON m.conversation_id = s.conversation_id AND m.user_id = s.user_id
+             WHERE s.user_id = ?`, userId)
+      .toArray().map((r) => r.id);
+  }
+
+  extCalState(me) {
+    const row = this.extCalRow(me.id);
+    if (!row) return { linked: false, shares: [] };
+    const count = row.cache ? JSON.parse(row.cache).length : 0;
+    return {
+      linked: true, url: maskIcalUrl(row.url), count,
+      fetchedAt: row.fetched_at, checkedAt: row.checked_at, error: row.error,
+      shares: this.extCalShareIds(me.id),
+    };
+  }
+
+  // 通知本人和開放的聊天室成員重畫（行程變了、開放或取消）
+  extCalNotify(userId, convIds = this.extCalShareIds(userId)) {
+    const ids = new Set([userId]);
+    for (const c of convIds) for (const u of this.memberIds(c)) ids.add(u);
+    this.sendToUsers([...ids], { type: 'ext-calendar-changed' });
+  }
+
+  async setExtCal(request, me) {
+    const body = await this.readJson(request, 4000);
+    const href = normalizeIcalUrl(body.url, this.extCalTestPort());
+    if (!href) {
+      throw new HttpError(400,
+        '網址不對：請貼 LINE 行事曆 bot 傳「匯出」給你的完整網址（https://…cloudfunctions.net/exportIcal?uid=…&token=…）');
+    }
+    const old = this.extCalRow(me.id);
+    if (old && Date.now() - (old.checked_at || 0) < EXT_CAL_MIN_GAP)
+      throw new HttpError(429, '剛剛才讀過，請過 20 秒再試');
+    if (old) this.sql.exec(`UPDATE ext_calendars SET checked_at = ? WHERE user_id = ?`, Date.now(), me.id);
+    const events = await this.fetchIcal(href); // 先試讀，讀不到就不存
+    const now = Date.now();
+    this.sql.exec(
+      `INSERT INTO ext_calendars (user_id, url, cache, fetched_at, checked_at, error, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(user_id) DO UPDATE SET url = excluded.url, cache = excluded.cache,
+         fetched_at = excluded.fetched_at, checked_at = excluded.checked_at, error = NULL`,
+      me.id, href, JSON.stringify(events), now, now, now);
+    this.extCalNotify(me.id);
+    return json(this.extCalState(me));
+  }
+
+  deleteExtCal(me) {
+    const convIds = this.extCalShareIds(me.id);
+    this.sql.exec(`DELETE FROM ext_calendars WHERE user_id = ?`, me.id);
+    this.sql.exec(`DELETE FROM ext_calendar_shares WHERE user_id = ?`, me.id);
+    this.extCalNotify(me.id, convIds);
+    return json({ linked: false, shares: [] });
+  }
+
+  async refreshExtCalNow(me) {
+    const row = this.extCalRow(me.id);
+    if (!row) throw new HttpError(404, '還沒有連結行事曆');
+    const fresh = await this.refreshExtCal(row, true);
+    if (fresh && fresh.checked_at !== row.checked_at) this.extCalNotify(me.id);
+    return json(this.extCalState(me));
+  }
+
+  // 開放／取消開放給這個聊天室（聊天室會出現一行系統訊息，大家都知道）
+  async setExtCalShare(request, me, conversationId) {
+    this.requireMember(conversationId, me.id);
+    const body = await this.readJson(request, 1000);
+    if (!this.extCalRow(me.id)) throw new HttpError(400, '請先到「設定 → 我的行事曆」連結你的行事曆');
+    const on = !!body.on;
+    const changed = on
+      ? this.sql.exec(`INSERT OR IGNORE INTO ext_calendar_shares (user_id, conversation_id, created_at) VALUES (?, ?, ?)
+                       RETURNING user_id`, me.id, conversationId, Date.now()).toArray().length
+      : this.sql.exec(`DELETE FROM ext_calendar_shares WHERE user_id = ? AND conversation_id = ? RETURNING user_id`,
+          me.id, conversationId).toArray().length;
+    if (changed) {
+      this.addSystemMessage(conversationId, on
+        ? `📗 ${me.display_name} 開放了自己的行事曆給這個聊天室（成員看得到行程的標題和時間）`
+        : `📗 ${me.display_name} 不再開放自己的行事曆給這個聊天室`);
+      this.extCalNotify(me.id, [conversationId]);
+    }
+    return json(this.extCalState(me));
+  }
+
+  // 聊天室裡看得到的行事曆：自己的（含說明）＋成員開放給這裡的（只有標題和時間）
+  async convExtCalendars(me, conversationId) {
+    this.requireMember(conversationId, me.id);
+    const owners = [me.id];
+    for (const r of this.sql
+      .exec(`SELECT s.user_id FROM ext_calendar_shares s
+             JOIN members m ON m.conversation_id = s.conversation_id AND m.user_id = s.user_id
+             JOIN users u ON u.id = s.user_id AND u.disabled = 0
+             WHERE s.conversation_id = ? AND s.user_id != ? ORDER BY s.created_at`, conversationId, me.id)
+      .toArray()) owners.push(r.user_id);
+    const names = this.userNames();
+    const today = twToday();
+    const until = addDateDays(today, EXT_CAL_DAYS);
+    const calendars = [];
+    for (const uid of owners) {
+      let row = this.extCalRow(uid);
+      if (!row) continue;
+      row = (await this.refreshExtCal(row)) || row;
+      const mine = uid === me.id;
+      const events = (row.cache ? JSON.parse(row.cache) : [])
+        .filter((e) => e.endDate >= today && e.startDate <= until)
+        .slice(0, EXT_CAL_LIST_MAX)
+        .map((e) => {
+          const pub = {
+            title: e.title, startDate: e.startDate, endDate: e.endDate,
+            startTime: e.startTime, endTime: e.endTime, allDay: e.allDay,
+          };
+          return mine ? { ...pub, description: e.description } : pub;
+        });
+      const cal = { ownerId: uid, ownerName: names.get(uid) || null, mine, fetchedAt: row.fetched_at, events };
+      if (mine) {
+        cal.sharedHere = this.sql
+          .exec(`SELECT 1 FROM ext_calendar_shares WHERE user_id = ? AND conversation_id = ?`, uid, conversationId)
+          .toArray().length > 0;
+        cal.error = row.error;
+      }
+      calendars.push(cal);
+    }
+    return json({ linked: !!this.extCalRow(me.id), calendars });
+  }
+
   // ---------- 旅遊行程 ----------
   // 個人旅程（conversation_id 是 NULL）：只有建立者能改，可以分享給大家唯讀。
   // 聊天室旅程：那個聊天室的成員都看得到、都能編輯；刪除、移動只有建立者（建立者已經離開聊天室時，成員也可以）。
@@ -2985,6 +3226,9 @@ export class ChatServer {
       .exec(`UPDATE users SET disabled = 1 WHERE id = ? RETURNING *`, userId).one();
     this.sql.exec(`DELETE FROM sessions WHERE user_id = ?`, userId);
     this.sql.exec(`DELETE FROM push_subs WHERE user_id = ?`, userId);
+    // 被移除的成員：外部行事曆的網址（等同鑰匙）和開放設定一併刪掉
+    this.sql.exec(`DELETE FROM ext_calendars WHERE user_id = ?`, userId);
+    this.sql.exec(`DELETE FROM ext_calendar_shares WHERE user_id = ?`, userId);
     for (const ws of this.ctx.getWebSockets(`u:${userId}`)) {
       try { ws.close(4003, 'removed'); } catch {}
     }

@@ -8,13 +8,14 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "icons": "node scripts/gen-icons.mjs",
-    "test": "node --test test/trip-rules.test.mjs",
+    "test": "node --test test/trip-rules.test.mjs test/ical.test.mjs",
     "test:api": "node scripts/test-api.mjs",
     "test:security": "node scripts/test-security.mjs",
     "test:farm": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON scripts/test-farm.mjs",
     "test:games": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON scripts/test-games.mjs",
     "test:farmroom": "node scripts/test-farmroom.mjs",
-    "test:trips": "node scripts/test-chat-trips.mjs"
+    "test:trips": "node scripts/test-chat-trips.mjs",
+    "test:extcal": "node scripts/test-ext-calendar.mjs"
   },
   "devDependencies": {
     "sharp": "^0.35.5",
