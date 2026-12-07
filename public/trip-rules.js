@@ -182,6 +182,50 @@ const CLOSED_PRE_RE = /(?:每|逢)?((?:週|周|星期|禮拜)[一二三四五六
 const NO_CLOSED_RE = /(?:公休|休館|定休)日?\s*[:：]?\s*(?:無|不定休?|全年無休)|全年無休/;
 const MUST_RE = /(?:^|\s)[!！★⭐](?=\S)|\s*[★⭐]\s*$|[(（]\s*必去\s*[)）]|[#＃]\s*必去/g;
 
+// ---------- Google 地圖連結 ----------
+// 行程項目後面貼上 Google 地圖的分享連結：📍 會直接開到那個地點。
+// 完整網址（…/maps/place/名稱/@緯度,經度…）還能讀出地名與座標；短網址（maps.app.goo.gl）只能當連結用。
+// 只接受 https 的 Google 地圖網域（網址會變成畫面上的連結，不能讓 javascript: 之類的混進來）。
+const GOOGLE_TLD = '(?:com|[a-z]{2}|com?\\.[a-z]{2})'; // google.com、google.de、google.com.tw、google.co.jp
+const MAPS_HOST = `(?:(?:www\\.)?google\\.${GOOGLE_TLD}\\/maps|maps\\.google\\.${GOOGLE_TLD}\\/|maps\\.app\\.goo\\.gl\\/|goo\\.gl\\/maps\\/)`;
+const MAPS_URL_RE = new RegExp(`https?:\\/\\/${MAPS_HOST}[^\\s<>"'（）「」『』，。、]*`, 'gi');
+const MAPS_OK_RE = new RegExp(`^https:\\/\\/${MAPS_HOST}`, 'i');
+
+export function cleanMapsUrl(u) {
+  const s = String(u || '').trim().replace(/^http:/i, 'https:').replace(/[.,;:!?)\]}]+$/, '');
+  return s.length <= 600 && MAPS_OK_RE.test(s) && !/[\s<>"']/.test(s) ? s : '';
+}
+
+// 座標「緯度,經度」：範圍不對或格式不對就當成沒有
+export function cleanLL(v) {
+  const m = String(v || '').match(/^\s*(-?\d{1,2}(?:\.\d{1,10})?)\s*,\s*(-?\d{1,3}(?:\.\d{1,10})?)\s*$/);
+  if (!m) return '';
+  const lat = +m[1];
+  const lng = +m[2];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? `${+lat.toFixed(6)},${+lng.toFixed(6)}` : '';
+}
+
+// 從完整網址讀出地名與座標（讀不出來就是空字串）；畫面上「修改項目」貼連結時也用它自動帶入名稱
+export function mapsLinkInfo(url) {
+  const u = cleanMapsUrl(url);
+  return u ? mapsInfo(u) : { name: '', ll: '' };
+}
+function mapsInfo(url) {
+  let name = '';
+  let ll = '';
+  try {
+    const u = new URL(url);
+    const pm = u.pathname.match(/\/maps\/place\/([^/@]+)/);
+    if (pm) name = decodeURIComponent(pm[1].replace(/\+/g, ' ')).trim();
+    const q = u.searchParams.get('q') || u.searchParams.get('query') || u.searchParams.get('destination') || '';
+    const d = url.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/) || url.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/)
+      || q.match(/^(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)$/);
+    if (d) ll = cleanLL(`${d[1]},${d[2]}`);
+    if (!name && q && !/^-?\d/.test(q)) name = q.trim();
+  } catch { /* 網址格式怪怪的：當成只有連結 */ }
+  return { name: [...name].slice(0, 120).join(''), ll };
+}
+
 export function guessCategory(text) {
   if (/(機場|航班|飛機|班機|起飛|抵達|降落|新幹線|高鐵|火車|電車|地鐵|捷運|巴士|客運|公車|租車|取車|還車|計程車|船|渡輪|flight|train|bus)/i.test(text)) return '交通';
   if (/(飯店|酒店|旅館|民宿|入住|check.?in|退房|check.?out|hotel|airbnb)/i.test(text)) return '住宿';
@@ -221,6 +265,11 @@ const isClosedOn = (c, iso) => !!c && !!iso && (c.days.includes(weekday(iso)) ||
 function parseItemLine(line, defaultCategory) {
   const warnings = [];
   let s = String(line).replace(/^[\s\-*•·・●○◆▶►>✓✔☐☑]+/, '').replace(/^\d+[.、)）]\s+/, '').trim();
+
+  // Google 地圖連結（一行取第一個；先拿掉，才不會混進名稱或地點）
+  let mapUrl = '';
+  s = s.replace(MAPS_URL_RE, (u) => { if (!mapUrl) mapUrl = cleanMapsUrl(u); return ' '; }).replace(/\s{2,}/g, ' ').trim();
+  const mapInfo = mapUrl ? mapsInfo(mapUrl) : { name: '', ll: '' };
 
   // 備註：「// 」或「備註：」後面（網址裡的 :// 不算）
   let note = '';
@@ -309,10 +358,11 @@ function parseItemLine(line, defaultCategory) {
   const allDay = /全天|一整天|整天/.test(s) || (THEME_PARK_RE.test(s + place) && !end);
   if (!time && !hint && /夜市|夜景|居酒屋|酒吧|燈會|夜遊/.test(s + place)) hint = '19:00'; // 晚上才好玩的地方
   s = s.replace(/\s{2,}/g, ' ').replace(/[，,。；;\s]+$/, '').trim();
-  if (!s) s = place;
+  if (!s) s = place || mapInfo.name;
+  if (!s && mapUrl) warnings.push('地圖短網址讀不出地點名稱，請在網址前面寫上名稱（例：清水寺 https://maps.app.goo.gl/…）');
   if ([...s].length > 60) warnings.push('這行很長，可能是一段說明文字；說明請寫在「//」後面');
   if (!category) category = defaultCategory || guessCategory(`${s} ${place}`);
-  return { time, end, hint, title: s, place, note, category, allDay, must, hours, closed, src: srcOf(s), warnings };
+  return { time, end, hint, title: s, place, note, category, allDay, must, hours, closed, mapUrl, ll: mapInfo.ll, src: srcOf(s), warnings };
 }
 
 // 把「A、B、C」拆成多個項目；「週一、週二公休」「12/31、1/1」這種日期不拆
@@ -361,6 +411,7 @@ function describeItem(it) {
   if (it.must) parts.push('⭐必去');
   if (it.hours) parts.push(`🕘營業 ${hoursLabel(it.hours).replace('-', '–')}`);
   if (it.closed) parts.push(`🚫${closedLabel(it.closed)}公休`);
+  if (it.mapUrl) parts.push(it.ll ? '📍地圖連結（含座標）' : '📍地圖連結');
   return parts.join(' ');
 }
 
@@ -566,8 +617,10 @@ export function parseTripText(text, opts = {}) {
 
   String(text || '').split(/\r?\n/).forEach((raw, idx) => {
     const n = idx + 1;
-    const line = raw.trim();
+    // 從 AI 對話複製來的文字：**粗體** 的星號拿掉
+    const line = raw.replace(/\*\*([^*\n]+)\*\*/g, '$1').trim();
     if (!line) { if (list && list.count) afterBlank = true; return; }
+    if (/^(?:```|~~~)/.test(line)) { log(n, 'skip', 'Markdown 程式碼框（略過）', 'info'); return; }
     if (TRIP_SEP_RE.test(line)) { log(n, 'skip', '「下一趟」分隔線：前後會建立成兩趟旅程', 'info'); return; }
     if (/^[=\-_*~]{3,}$/.test(line)) { log(n, 'skip', '分隔線（略過）', 'info'); return; }
     if (/^\/\//.test(line)) { log(n, 'skip', '註解（略過）', 'info'); return; }
@@ -622,7 +675,7 @@ export function parseTripText(text, opts = {}) {
         return;
       }
       const it = parseItemLine(line, kindCat);
-      if (!it.title) { log(n, 'skip', '看不懂這一行（沒有內容）', 'warn'); return; }
+      if (!it.title) { log(n, 'skip', it.warnings[0] || '看不懂這一行（沒有內容）', 'warn'); return; }
       if (it.time && current) {
         // 清單裡寫了時間：當成那一天的行程
         list = null;
@@ -636,12 +689,12 @@ export function parseTripText(text, opts = {}) {
       itemLog(n, it, listLabel(list), [...dup, ...(it.time ? [{ level: 'info', text: '清單裡的時間只當參考，還是會自動安排' }] : [])]);
     } else if (current) {
       const it = parseItemLine(line, '');
-      if (!it.title) { log(n, 'skip', '看不懂這一行（沒有內容）', 'warn'); return; }
+      if (!it.title) { log(n, 'skip', it.warnings[0] || '看不懂這一行（沒有內容）', 'warn'); return; }
       current.items.push(it);
       itemLog(n, it, `${dayLabel(current)} 行程`, dupNote(it, n, false));
     } else {
       const it = parseItemLine(line, '');
-      if (!it.title) { log(n, 'skip', '看不懂這一行（沒有內容）', 'warn'); return; }
+      if (!it.title) { log(n, 'skip', it.warnings[0] || '看不懂這一行（沒有內容）', 'warn'); return; }
       const dup = dupNote(it, n, true);
       if (!dup.length) wishes.push(it);
       itemLog(n, it, '想去', [...dup, { level: 'info', text: '前面還沒有任何一天，當成想去清單（要排在某天，請先寫 Day 1）' }]);
@@ -878,6 +931,7 @@ function fromPlanItem(it) {
     allDay: THEME_PARK_RE.test(title + place) || /全天|一整天|整天/.test(title),
     must: !!it.must, locked: true,
     hours: parseHoursLabel(it.hours), closed: it.closed ? parseClosedValue(String(it.closed)) : null,
+    mapUrl: cleanMapsUrl(it.mapUrl), ll: cleanLL(it.ll), by: Number.isInteger(it.by) && it.by > 0 ? it.by : 0,
     src: typeof it.src === 'string' ? it.src.slice(0, 120) : srcOf(title),
     warnings: [],
   };
@@ -1280,6 +1334,9 @@ export function planTrip(input = {}) {
       if (it.locked) out.locked = true;
       if (it.hours) out.hours = hoursLabel(it.hours);
       if (it.closed) out.closed = closedLabel(it.closed);
+      if (it.mapUrl) out.mapUrl = it.mapUrl;
+      if (it.ll) out.ll = it.ll;
+      if (it.by) out.by = it.by;
       if (it.src) out.src = it.src;
       return out;
     });
@@ -1456,6 +1513,11 @@ export function normalizePlan(raw, input = {}) {
       const c = it.closed ? parseClosedValue(String(it.closed).slice(0, 80)) : null;
       if (c) out.closed = closedLabel(c);
       if (it.move) out.move = str(it.move, 80);
+      const mapUrl = cleanMapsUrl(it.mapUrl);
+      if (mapUrl) out.mapUrl = mapUrl;
+      const ll = cleanLL(it.ll);
+      if (ll) out.ll = ll;
+      if (Number.isInteger(it.by) && it.by > 0) out.by = it.by; // 聊天室旅程：誰加的
       if (it.src) out.src = str(it.src, 120);
       return out;
     }).filter((it) => it.title);
@@ -1502,6 +1564,8 @@ function itemToRuleLine(it) {
   parts.push(`#${CATEGORIES.includes(it.category) ? it.category : '其他'}`);
   if (it.hours) parts.push(`營業 ${it.hours}`);
   if (it.closed) parts.push(`公休 ${it.closed}`);
+  const mapUrl = cleanMapsUrl(it.mapUrl);
+  if (mapUrl) parts.push(mapUrl);
   let line = parts.join(' ');
   if (!isTime(it.time)) line = `- ${line}`;
   if (it.note) line += ` // ${oneLine(it.note)}`;
@@ -1601,13 +1665,212 @@ export function mapsSearchUrl(query) {
   return query ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}` : '';
 }
 
+// 項目的 📍 連結：有貼 Google 地圖連結就直接用（開到那個地點），沒有就用名稱搜尋
+export function itemMapUrl(it) {
+  return cleanMapsUrl(it && it.mapUrl) || mapsSearchUrl(itemMapQuery(it || {}));
+}
+
+// 路線上的一站：有座標用座標（最準），沒有就用名稱
+export function routePoint(it) {
+  return (it && cleanLL(it.ll)) || itemMapQuery(it || {});
+}
+
 // 一天的路線（依時間順序，最多 10 站）
 export function dayRouteUrl(day) {
   const stops = [];
   for (const it of day.items || []) {
-    const q = itemMapQuery(it);
+    const q = routePoint(it);
     if (q && stops[stops.length - 1] !== q) stops.push(q);
   }
   if (stops.length < 2) return '';
   return `https://www.google.com/maps/dir/${stops.slice(0, 10).map(encodeURIComponent).join('/')}`;
+}
+
+// 兩站之間的導航（Google 地圖的「路線」：從 from 到 to；mode = transit／walking／driving／bicycling）
+export function legRouteUrl(from, to, mode) {
+  const a = routePoint(from);
+  const b = routePoint(to);
+  if (!a || !b || a === b) return '';
+  const m = ['driving', 'walking', 'bicycling', 'transit'].includes(mode) ? `&travelmode=${mode}` : '';
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(a)}&destination=${encodeURIComponent(b)}${m}`;
+}
+
+// 依旅程文字猜交通方式：有寫自駕、租車就用開車，否則用大眾運輸
+export function travelModeOf(text) {
+  return /自駕|租車|開車|自己開|包車|road\s*trip/i.test(String(text || '')) ? 'driving' : 'transit';
+}
+
+// ---------- 多人一起編輯：三方合併 ----------
+// base＝改之前看到的版本、mine＝我改完的版本、cur＝伺服器上現在的版本（可能已被別人改過）。
+// 只把「我這次真的改了的地方」套到 cur 上，別人同時做的修改不會被蓋掉。
+
+// 行李清單：{ checked: { 物品: true }, extra: [自己加的物品] }
+export function mergePacking(base, mine, cur) {
+  const n = (v) => ({
+    checked: v && v.checked && typeof v.checked === 'object' ? v.checked : {},
+    extra: Array.isArray(v && v.extra) ? v.extra : [],
+  });
+  const B = n(base);
+  const M = n(mine);
+  const C = n(cur);
+  const checked = { ...C.checked };
+  for (const k of new Set([...Object.keys(B.checked), ...Object.keys(M.checked)])) {
+    const b = !!B.checked[k];
+    const m = !!M.checked[k];
+    if (b === m) continue;
+    if (m) checked[k] = true; else delete checked[k];
+  }
+  const extra = C.extra.filter((x) => !(B.extra.includes(x) && !M.extra.includes(x)));
+  for (const x of M.extra) if (!B.extra.includes(x) && !extra.includes(x)) extra.push(x);
+  return { checked, extra };
+}
+
+// 記帳：{ items: [{ id, … }], rates: { 幣別: 匯率 }, people }，項目依 id 合併。
+// 我刪掉的拿掉、我改過的用我的版本、我新增的加在後面；別人已經刪掉的項目，我只是改過也不會加回來。
+export function mergeExpenses(base, mine, cur) {
+  const n = (v) => ({
+    items: Array.isArray(v && v.items) ? v.items.filter((x) => x && typeof x === 'object' && x.id) : [],
+    rates: v && v.rates && typeof v.rates === 'object' ? v.rates : {},
+    people: v && Number.isInteger(v.people) ? v.people : 0,
+  });
+  const B = n(base);
+  const M = n(mine);
+  const C = n(cur);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const bMap = new Map(B.items.map((x) => [x.id, x]));
+  const mMap = new Map(M.items.map((x) => [x.id, x]));
+  const items = [];
+  const seen = new Set();
+  for (const x of C.items) {
+    if (seen.has(x.id)) continue;
+    const b = bMap.get(x.id);
+    const m = mMap.get(x.id);
+    if (b && !m) continue;
+    items.push(b && m && !same(b, m) ? m : x);
+    seen.add(x.id);
+  }
+  for (const x of M.items) {
+    if (!seen.has(x.id) && !bMap.has(x.id)) { items.push(x); seen.add(x.id); }
+  }
+  const rates = { ...C.rates };
+  for (const k of new Set([...Object.keys(B.rates), ...Object.keys(M.rates)])) {
+    if (B.rates[k] === M.rates[k]) continue;
+    if (M.rates[k] === undefined) delete rates[k]; else rates[k] = M.rates[k];
+  }
+  return { items, rates, people: M.people !== B.people ? M.people : C.people };
+}
+
+// ---------- 輸入範本、規則說明、給其他 AI 用的整理 prompt ----------
+// 放在這裡（而不是 app.js），測試才能確認範本與 prompt 裡的範例照樣匯入不會出錯。
+
+// 「插入範本」按鈕會貼進輸入框
+export const TRIP_TEMPLATE = `旅程：京阪 5 日親子遊
+出發：2026/12/20
+天數：5
+旅伴：爸媽、小孩
+人數：4
+節奏：輕鬆
+預算：每人 4 萬
+住宿：難波○○飯店 12/20-12/22
+住宿：京都四條△△旅館 12/22-12/24
+
+Day 1
+07:30 桃園機場起飛 #交通
+11:00 抵達關西機場 #交通 // 搭南海電鐵到難波
+晚上 道頓堀 @大阪
+
+Day 3 京都
+09:00-11:00 和服體驗 @京都 // 已預約
+
+Day 5
+18:20 關西機場起飛 #交通
+
+必去：
+- 環球影城
+- !清水寺 @京都 營業 06:00-18:00
+
+想去：
+- 伏見稻荷 @京都
+- 嵐山 @京都
+- 奈良公園 @奈良
+- 大阪城 @大阪
+- 京都國立博物館 @京都 公休 週一
+
+想吃：燒肉、一蘭拉麵 @大阪、湯豆腐 @京都`;
+
+// 輸入規則說明（和 README「旅遊行程輸入規則」一致）
+export const TRIP_RULE_LINES = [
+  ['基本資料', '「欄位：內容」一行一個：旅程、出發、天數、目的地、旅伴、人數、節奏（輕鬆／一般／緊湊）、預算、住宿。'],
+  ['住宿', '「住宿：飯店 12/20-12/22」表示 12/20、12/21 兩晚；寫在某一天底下就是那天晚上住哪。'],
+  ['每一天', '單獨一行寫 Day 1、D1、第一天、12/20 或 2026-12-20，後面的字會變成當天主題（例：Day 3 京都）。'],
+  ['行程項目', '一行一件事：[時間] 要做的事 [@地點] [#分類] [// 備註]。時間可寫 09:00、9:00-11:30，或早上／中午／下午／傍晚／晚上。'],
+  ['分類', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息；沒寫會依關鍵字自動判斷（機場→交通、拉麵→餐食…）。'],
+  ['地圖連結', '在項目後面貼上 Google 地圖的分享連結，📍 會直接開到那個地點；完整網址還能讀出地名與座標，導航更準。'],
+  ['想去清單', '「想去：」底下一行一個（或用、隔開），遇到空行就結束；程式會自動分配到有空的日子，同一區的排在同一天。'],
+  ['必去', '前面加 ! 或 ★、後面加（必去），或列在「必去：」清單 → 最優先排入，天數不夠時最後才被捨棄。'],
+  ['營業時間', '項目後面寫「營業 09:00-17:00」「公休 週一」，排程會避開還沒開門、已經關門的時段和公休日。'],
+  ['想吃清單', '「想吃：燒肉、拉麵」會排進各天的午餐、晚餐（「必吃：」優先）；沒指定的餐會補上「午餐／晚餐」。'],
+  ['區域與移動', '「區域：嵐山＝竹林、渡月橋」把地名歸成同一區；「移動：大阪-京都 50」設定兩區之間要幾分鐘。'],
+  ['全天行程', '寫「全天」或主題樂園（環球影城、迪士尼…）會占掉一整天。'],
+  ['多趟旅程', '單獨一行寫「==== 下一趟 ====」把旅程隔開，一次匯入就會建立好幾趟。'],
+  ['其他', '空行、----、// 開頭的行會被忽略；從 AI 複製來的 ``` 程式碼框和 **粗體** 符號也會自動略過。'],
+];
+
+// 給其他 AI（ChatGPT、Gemini、Claude…）用的整理 prompt：
+// 貼進已經討論好行程的對話，AI 會把行程整理成上面的規則格式，複製回來貼上就能自動排程。
+// 規則要和 parseTripText 的實際行為一致（測試會檢查 prompt 裡的範例匯入後沒有 ⚠️）。
+export function aiPrompt() {
+  return `請幫我把「這段對話裡討論好的旅遊行程」整理成下面規定的純文字格式。我要把結果貼到一個行程規劃 App，由程式自動排出每日時間表，所以格式一定要照規定寫。
+
+【輸出方式】
+1. 只輸出一個 \`\`\`text 程式碼區塊，區塊裡就是可以直接貼上的內容；區塊外面不要寫任何說明。
+2. 只能用這段對話裡出現過的資訊，不要自己編造航班、時間、店名、地址或網址。
+   還沒決定哪天去的地方，放進最後的「想去：」清單（程式會自動安排）；其他不確定的，在那一行最後寫「// 待確認」。
+3. 一行只寫一件事。不要用 Markdown 的粗體、表格、標題，也不要加表情符號。
+4. 用繁體中文；時間一律寫 24 小時制的「時:分」（例：07:30、14:00）。
+
+【格式】
+一、基本資料：放在最前面，一行一個「欄位：內容」，不知道的欄位整行省略
+旅程：這趟旅程的名稱
+出發：出發日期，寫成 2026/12/20 這種格式
+天數：數字
+目的地：國家或城市
+旅伴：例如 爸媽、小孩、朋友（有長輩或小孩，程式會排鬆一點）
+人數：數字
+節奏：輕鬆、一般、緊湊 三選一
+預算：例如「每人 4 萬」或「總共 10 萬日圓」
+住宿：飯店名稱 入住日-退房日（例：「住宿：難波○○飯店 12/20-12/22」＝住 12/20、12/21 兩晚；換飯店就再寫一行）
+
+二、每一天：用單獨一行「Day 1」「Day 2」……開頭，後面可以接當天主題（例：Day 3 京都）；日期不用寫在這一行。
+
+三、行程項目：寫在某一天底下，一行一件事，依序是
+時間 要做的事 @地區 #分類 營業時間 公休 地圖連結 // 備註
+- 時間：07:30 或 09:00-11:30；沒有確切時間就寫「早上、中午、下午、傍晚、晚上」其中一個，或乾脆不寫
+- @地區：所在的城市或區域（例：@京都、@難波），程式用它判斷順路和移動時間
+- #分類 只能用這幾個：#景點 #餐食 #交通 #住宿 #購物 #活動 #休息
+- 營業時間寫成「營業 09:00-17:00」；公休寫成「公休 週一」
+- 一定要去的地方，在名稱前面加「!」（例：!清水寺）
+- 對話裡有 Google 地圖連結的話，原樣放在那一行（「//」的前面）
+- 「//」後面是備註（交通方式、訂位代號、注意事項）；一行只能出現一次「//」
+- 搭飛機、搭車也寫成一行，分類用 #交通（例：07:30 桃園機場起飛 #交通 // 長榮 BR178）
+- 某天換飯店，可以在那天底下寫一行「住宿：飯店名稱」
+
+四、還沒決定哪一天去的地方：放在最後，分成下面三種清單（沒有就省略）
+清單名稱自己一行，底下一行一個、用「- 」開頭；清單中間不要空行，清單結束要空一行
+必去：
+- 地點名稱 @地區
+想去：
+- 地點名稱 @地區
+想吃：
+- 餐廳或食物 @地區
+
+五、其他
+- 不要寫「我們……」「這次……」開頭的敘述句（程式會略過）
+- 如果對話裡有好幾趟不同的旅程，每趟之間用單獨一行「==== 下一趟 ====」隔開
+- 全部不要超過 30000 字
+
+【範例】（照這個樣子寫，內容換成我們討論好的行程）
+\`\`\`text
+${TRIP_TEMPLATE}
+\`\`\``;
 }

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   parseDayHeader, parseTripText, planTrip, normalizePlan, splitTrips, analyzeTrips, keepFromPlan,
   planToRuleText, planToIcs, parseBudget, parsePeople, itemMapQuery, mapsSearchUrl, dayRouteUrl,
+  cleanMapsUrl, cleanLL, itemMapUrl, routePoint, legRouteUrl, travelModeOf, mergePacking, mergeExpenses,
+  TRIP_TEMPLATE, TRIP_RULE_LINES, aiPrompt,
 } from '../public/trip-rules.js';
 
 const TEMPLATE = `旅程：京阪 5 日親子遊
@@ -386,4 +388,135 @@ test('沒有天數也沒有日期：依想去清單估算天數', () => {
   assert.ok(plan.days.length >= 2 && plan.days.length <= 4, `天數 ${plan.days.length}`);
   assert.ok(plan.suggestions[0].includes('還沒有出發日期'));
   assertNoOverlap(plan);
+});
+
+// ---------- 給其他 AI 用的整理 prompt、Google 地圖連結、多人編輯的三方合併 ----------
+
+const warnLines = (text) => analyzeTrips(text).flatMap((t) => t.parsed.lines).filter((l) => l.level === 'warn');
+
+test('範本：照規則匯入沒有任何 ⚠️，排得出 5 天', () => {
+  assert.deepEqual(warnLines(TRIP_TEMPLATE), []);
+  const { plan } = planTrip({ text: TRIP_TEMPLATE });
+  assert.equal(plan.days.length, 5);
+  assertNoOverlap(plan);
+  assert.ok(TRIP_RULE_LINES.some(([k]) => k === '地圖連結'));
+});
+
+test('AI 整理用的 prompt：規則重點都有寫，範例就是範本、照樣匯入不會出錯', () => {
+  const p = aiPrompt();
+  for (const must of ['```text', '旅程：', '出發：', 'Day 1', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息', '營業 09:00-17:00',
+    '公休 週一', '必去：', '想去：', '想吃：', '==== 下一趟 ====', '//', '不要自己編造', 'Google 地圖連結', '30000']) {
+    assert.ok(p.includes(must), `prompt 裡缺少「${must}」`);
+  }
+  const ex = p.match(/```text\n([\s\S]*?)\n```\s*$/);
+  assert.ok(ex, 'prompt 最後要有一個 ```text 範例');
+  assert.equal(ex[1], TRIP_TEMPLATE);
+  // 使用者可能連 ``` 一起複製貼上：照樣能匯入
+  assert.deepEqual(warnLines(`\`\`\`text\n${TRIP_TEMPLATE}\n\`\`\``), []);
+});
+
+test('從 AI 複製來的文字：``` 程式碼框略過、**粗體** 去掉星號', () => {
+  const p = parseTripText('```text\n旅程：**東京 4 日**\n出發：2027/03/10\n\nDay 1 **淺草**\n10:00 **淺草寺** @淺草\n```', { trace: true });
+  assert.equal(p.meta.title, '東京 4 日');
+  assert.equal(p.days[0].title, '淺草');
+  assert.equal(p.days[0].items[0].title, '淺草寺');
+  assert.deepEqual(p.lines.filter((l) => l.kind === 'skip').map((l) => l.line), [1, 7]);
+  assert.deepEqual(p.lines.filter((l) => l.level === 'warn'), []);
+});
+
+test('Google 地圖連結：短網址當連結、完整網址讀出地名與座標，不會混進名稱或地點', () => {
+  const short = 'https://maps.app.goo.gl/AbCdEf123';
+  const long = 'https://www.google.com/maps/place/Tokyo+Skytree/@35.7101,139.8107,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d35.710063!4d139.8107';
+  const p = parseTripText([
+    'Day 1',
+    `10:00 淺草寺 @淺草 #景點 ${short} // 早點去人少`,
+    `- 晴空塔 @押上 ${long}`,
+    long,
+    short,
+  ].join('\n'), { trace: true });
+  const [a, b, c, d] = p.days[0].items;
+  assert.deepEqual([a.title, a.place, a.note, a.mapUrl, a.ll], ['淺草寺', '淺草', '早點去人少', short, '']);
+  assert.deepEqual([b.title, b.place, b.mapUrl, b.ll], ['晴空塔', '押上', long, '35.710063,139.8107']); // !3d!4d 比 @ 準
+  assert.deepEqual([c.title, c.ll], ['Tokyo Skytree', '35.710063,139.8107']); // 只有網址：用網址裡的地名
+  assert.equal(d, undefined); // 只有短網址讀不出名稱：提醒要寫名稱
+  assert.ok(p.lines.some((l) => l.level === 'warn' && l.info.includes('短網址')));
+});
+
+test('Google 地圖連結：只接受 https 的 Google 地圖網域（不會變成危險連結）', () => {
+  assert.equal(cleanMapsUrl('http://maps.app.goo.gl/x'), 'https://maps.app.goo.gl/x');
+  assert.equal(cleanMapsUrl('https://www.google.com.tw/maps/place/台北101'), 'https://www.google.com.tw/maps/place/台北101');
+  assert.equal(cleanMapsUrl('https://maps.google.co.jp/?q=京都'), 'https://maps.google.co.jp/?q=京都');
+  for (const bad of ['javascript:alert(1)', 'https://evil.example.com/maps/x', 'https://www.google.com.evil.com/maps',
+    'https://google.a.io/maps/x', 'https://maps.app.goo.gl/x"onmouseover=1', 'data:text/html,<b>x</b>']) {
+    assert.equal(cleanMapsUrl(bad), '', bad);
+  }
+  assert.equal(cleanLL(' 35.71 , 139.79 '), '35.71,139.79');
+  assert.equal(cleanLL('95,10'), '');
+  assert.equal(cleanLL('abc'), '');
+  // normalizePlan 會把不合格的連結、座標丟掉
+  const p = normalizePlan({ days: [{ items: [
+    { title: 'A', mapUrl: 'javascript:alert(1)', ll: '999,1' },
+    { title: 'B', mapUrl: 'https://maps.app.goo.gl/ok', ll: '25.03,121.56' },
+  ] }] });
+  assert.equal(p.days[0].items[0].mapUrl, undefined);
+  assert.equal(p.days[0].items[0].ll, undefined);
+  assert.equal(p.days[0].items[1].mapUrl, 'https://maps.app.goo.gl/ok');
+  assert.equal(p.days[0].items[1].ll, '25.03,121.56');
+});
+
+test('Google 地圖連結：排程、固定、匯出規則文字之後都還在（再匯入一樣）', () => {
+  const url = 'https://www.google.com/maps/place/Kiyomizu/@34.9949,135.785,17z';
+  const { plan } = planTrip({ text: `旅程：京都\n出發：2026/12/20\n天數：1\n\nDay 1\n10:00 清水寺 @京都 ${url} // 走二年坂上去` });
+  const it = find(plan, '清水寺');
+  assert.equal(it.mapUrl, url);
+  assert.equal(it.ll, '34.9949,135.785');
+  assert.equal(itemMapUrl(it), url);
+  const again = parseTripText(planToRuleText(plan)).days[0].items.find((x) => x.title.includes('清水寺'));
+  assert.equal(again.mapUrl, url);
+  assert.equal(again.note, '走二年坂上去');
+  // 重新規劃時，📌 固定的項目也帶著連結
+  plan.days[0].items.find((x) => x.title.includes('清水寺')).locked = true;
+  const re = planTrip({ text: '旅程：京都\n出發：2026/12/20\n天數：1', keep: keepFromPlan(plan) }).plan;
+  assert.equal(find(re, '清水寺').mapUrl, url);
+});
+
+test('路線與導航連結：有座標用座標、沒有用名稱；交通方式依文字判斷', () => {
+  const a = { title: '清水寺', place: '京都', ll: '34.9949,135.785' };
+  const b = { title: '錦市場', place: '京都' };
+  const lunch = { title: '午餐', category: '餐食' };
+  assert.equal(routePoint(a), '34.9949,135.785');
+  assert.equal(routePoint(b), '錦市場 京都');
+  assert.equal(legRouteUrl(a, b, 'transit'),
+    `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent('34.9949,135.785')}&destination=${encodeURIComponent('錦市場 京都')}&travelmode=transit`);
+  assert.equal(legRouteUrl(a, b, 'rocket'), `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent('34.9949,135.785')}&destination=${encodeURIComponent('錦市場 京都')}`);
+  assert.equal(legRouteUrl(a, lunch, 'transit'), ''); // 沒有地點的「午餐」不出導航
+  assert.equal(legRouteUrl(b, { ...b }, 'transit'), ''); // 同一個地方
+  assert.ok(dayRouteUrl({ items: [a, lunch, b] }).includes(encodeURIComponent('34.9949,135.785')));
+  assert.equal(itemMapUrl(b), mapsSearchUrl('錦市場 京都'));
+  assert.equal(travelModeOf('自駕環島、租車'), 'driving');
+  assert.equal(travelModeOf('搭 JR 到京都'), 'transit');
+});
+
+test('多人編輯：行李清單三方合併，兩個人同時勾不會互相蓋掉', () => {
+  const base = { checked: { 護照: true }, extra: ['暈車藥'] };
+  const cur = { checked: { 護照: true, 充電器: true }, extra: ['暈車藥', '雨傘'] }; // 別人勾了充電器、加了雨傘
+  const mine = { checked: { 護照: true, 牙刷: true }, extra: [] };               // 我勾了牙刷、刪了暈車藥
+  assert.deepEqual(mergePacking(base, mine, cur), { checked: { 護照: true, 充電器: true, 牙刷: true }, extra: ['雨傘'] });
+  // 取消勾選也會套用；沒有 base（舊版客戶端）時等同整份蓋掉
+  assert.deepEqual(mergePacking({ checked: { 護照: true } }, { checked: {} }, { checked: { 護照: true, 充電器: true } }).checked, { 充電器: true });
+  assert.deepEqual(mergePacking(null, mine, cur).checked, { 護照: true, 充電器: true, 牙刷: true });
+});
+
+test('多人編輯：記帳三方合併（依 id：新增、修改、刪除、匯率、人數）', () => {
+  const x1 = { id: 'a1', title: '拉麵', amount: 1000, currency: 'JPY' };
+  const x2 = { id: 'b2', title: 'JR', amount: 2000, currency: 'JPY' };
+  const base = { items: [x1, x2], rates: { JPY: 0.21 }, people: 0 };
+  const cur = { items: [x1, x2, { id: 'c3', title: '咖啡', amount: 500, currency: 'JPY' }], rates: { JPY: 0.22 }, people: 0 }; // 別人記了咖啡、改了匯率
+  const mine = { items: [{ ...x1, amount: 1200 }, { id: 'd4', title: '門票', amount: 3000, currency: 'JPY' }], rates: { JPY: 0.21 }, people: 4 }; // 我改拉麵、刪 JR、記門票、改人數
+  const m = mergeExpenses(base, mine, cur);
+  assert.deepEqual(m.items.map((x) => `${x.id}:${x.amount}`), ['a1:1200', 'c3:500', 'd4:3000']);
+  assert.deepEqual(m.rates, { JPY: 0.22 }); // 我沒改匯率：保留別人改的
+  assert.equal(m.people, 4);
+  // 別人刪掉的項目，我只是改過：不會加回來
+  assert.deepEqual(mergeExpenses(base, { ...base, items: [x1, { ...x2, amount: 9 }] }, { ...base, items: [x1] }).items.map((x) => x.id), ['a1']);
 });

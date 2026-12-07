@@ -42,6 +42,7 @@ const SEASON_EMOJI = { spring: '🌸', summer: '🌻', autumn: '🍂', winter: '
 const seasonsText = (list) => list.map((x) => SEASON_NAME[x]).join('、');
 import {
   planTrip, parseTripText, normalizePlan, keepFromPlan, MAX_TRIP_TEXT, MAX_BATCH, CURRENCIES,
+  mergePacking, mergeExpenses,
 } from '../public/trip-rules.js';
 
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 60; // 60 天未使用即需重新登入
@@ -701,6 +702,16 @@ CREATE TABLE IF NOT EXISTS trips (
 CREATE INDEX IF NOT EXISTS idx_trips_owner ON trips (created_by);
 `;
 
+// v32：聊天室旅程（旅程可以屬於某個聊天室，成員都能看、都能編輯）。
+// conversation_id：NULL＝個人旅程；plan_rev：行程內容的版本號（兩個人同時改行程時，後送出的會被擋下來重新載入）；
+// updated_by：最後修改的人（衝突時告訴使用者是誰改的）。只新增欄位，不動既有資料。
+const SCHEMA_V32 = `
+ALTER TABLE trips ADD COLUMN conversation_id INTEGER;
+ALTER TABLE trips ADD COLUMN plan_rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trips ADD COLUMN updated_by INTEGER;
+CREATE INDEX IF NOT EXISTS idx_trips_conv ON trips (conversation_id);
+`;
+
 // 訊息中的網址：http(s):// 或 www. 開頭，遇到空白、引號或中文標點即結束
 // （與前端 public/app.js 的 URL_RE / trimUrlTail 保持一致）
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'`\u3000、，。！？：；（）「」『』【】《》〈〉…]+/i;
@@ -1023,6 +1034,10 @@ export class ChatServer {
       if (v < 31) {
         this.sql.exec(SCHEMA_V31);
         this.setSetting('schema_version', '31');
+      }
+      if (v < 32) {
+        this.sql.exec(SCHEMA_V32);
+        this.setSetting('schema_version', '32');
       }
       // 旅程表後來加的欄位：舊資料庫補上（CREATE TABLE IF NOT EXISTS 不會改到已存在的表）
       const tripCols = this.sql.exec(`SELECT * FROM trips LIMIT 0`).columnNames;
@@ -2128,12 +2143,13 @@ export class ChatServer {
     return json({ ok: true });
   }
 
-  addSystemMessage(conversationId, text) {
+  // meta：附加資訊（例：{ trip: 12 }，畫面上點這行系統訊息會打開那趟旅程）
+  addSystemMessage(conversationId, text, meta = null) {
     const row = this.sql
       .exec(
-        `INSERT INTO messages (conversation_id, sender_id, type, content, created_at)
-         VALUES (?, 0, 'system', ?, ?) RETURNING *`,
-        conversationId, text, Date.now())
+        `INSERT INTO messages (conversation_id, sender_id, type, content, created_at, meta)
+         VALUES (?, 0, 'system', ?, ?, ?) RETURNING *`,
+        conversationId, text, Date.now(), meta ? JSON.stringify(meta) : null)
       .one();
     this.sendToUsers(this.memberIds(conversationId), { type: 'message', message: pubMessage(row) });
   }
@@ -2210,6 +2226,11 @@ export class ChatServer {
     if (remaining.length === 0) {
       this.sql.exec(`DELETE FROM messages WHERE conversation_id = ?`, conversationId);
       this.sql.exec(`DELETE FROM conversations WHERE id = ?`, conversationId);
+      // 聊天室沒人了：裡面的旅程變回各自建立者的個人旅程（不刪掉）
+      const owners = this.sql
+        .exec(`UPDATE trips SET conversation_id = NULL WHERE conversation_id = ? RETURNING created_by`, conversationId)
+        .toArray().map((r) => r.created_by);
+      if (owners.length) this.sendToUsers(owners, { type: 'trips-changed' });
       for (const t of ['farms', 'farm_tiles', 'farm_items', 'farm_players', 'farm_animals', 'farm_friends', 'farm_mined', 'farm_dex', 'farm_machines', 'farm_pets', 'farm_stats', 'farm_weekly', 'farm_achievements', 'farm_festival_play', 'farm_trees', 'farm_hives', 'farm_market_play', 'farm_beauty', 'farm_cave_mined', 'farm_cave_chests', 'farm_foraged', 'farm_bundles', 'farm_projects', 'farm_daily', 'farm_decos', 'farm_gear', 'farm_notes', 'farm_bugs', 'farm_mail', 'farm_mail_read', 'farm_giants', 'farm_snowman', 'farm_wishes'])
         this.sql.exec(`DELETE FROM ${t} WHERE conversation_id = ?`, conversationId);
       // ▼ 小遊戲（只有 CIM 有；搬到朋友的版本時整段拿掉）
@@ -2586,15 +2607,23 @@ export class ChatServer {
     this.scheduleNextAlarm();
   }
 
-  // ---------- 旅遊行程（每人自己的旅程紀錄，可選擇分享給大家）----------
+  // ---------- 旅遊行程 ----------
+  // 個人旅程（conversation_id 是 NULL）：只有建立者能改，可以分享給大家唯讀。
+  // 聊天室旅程：那個聊天室的成員都看得到、都能編輯；刪除、移動只有建立者（建立者已經離開聊天室時，成員也可以）。
 
   pubTripSummary(row) {
     return {
       id: row.id, title: row.title, destination: row.destination,
       startDate: row.start_date, endDate: row.end_date,
-      status: row.status, shared: !!row.shared,
+      status: row.status, shared: !!row.shared, conversationId: row.conversation_id || null,
       createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     };
+  }
+
+  // 建立者，或「建立者已經不在這個聊天室」時的聊天室成員：可以刪除、移動
+  tripOwnerOk(row, me) {
+    if (row.created_by === me.id) return true;
+    return !!row.conversation_id && !!this.memberOf(row.conversation_id, me.id) && !this.memberOf(row.conversation_id, row.created_by);
   }
 
   pubTrip(row, me) {
@@ -2605,29 +2634,85 @@ export class ChatServer {
       sourceText: row.source_text, prefs: row.prefs, notes: row.notes, plan: parse(row.plan),
       expenses: parse(row.expenses), packing: parse(row.packing_state),
       formStart: row.form_start, formDays: row.form_days,
-      canEdit: row.created_by === me.id,
+      planRev: row.plan_rev || 0, updatedBy: row.updated_by || row.created_by,
+      isOwner: this.tripOwnerOk(row, me),
+      canEdit: row.created_by === me.id || (!!row.conversation_id && !!this.memberOf(row.conversation_id, me.id)),
     };
   }
 
-  tripFor(me, id, { edit = false } = {}) {
+  // edit：要能編輯；owner：刪除、移動、分享這類只有建立者能做的事
+  tripFor(me, id, { edit = false, owner = false } = {}) {
     const row = this.sql.exec(`SELECT * FROM trips WHERE id = ?`, id).toArray()[0];
-    if (!row || (row.created_by !== me.id && !row.shared)) throw new HttpError(404, '找不到這趟旅程');
-    if (edit && row.created_by !== me.id) throw new HttpError(403, '只有建立者可以修改這趟旅程');
+    if (!row) throw new HttpError(404, '找不到這趟旅程');
+    const mine = row.created_by === me.id;
+    if (row.conversation_id) {
+      if (!this.memberOf(row.conversation_id, me.id)) throw new HttpError(404, '找不到這趟旅程');
+    } else if (!mine && !row.shared) {
+      throw new HttpError(404, '找不到這趟旅程');
+    }
+    if (owner && !this.tripOwnerOk(row, me)) throw new HttpError(403, '只有建立這趟旅程的人可以這樣做');
+    if (edit && !mine && !row.conversation_id) throw new HttpError(403, '只有建立者可以修改這趟旅程');
     return row;
   }
 
-  tripsChanged(row) {
-    // 私人旅程只通知本人（他的其他裝置）；分享中的旅程通知所有人
+  // 看得到這趟旅程的人：聊天室成員；分享中＝所有人（回傳 null）；私人＝本人（他的其他裝置）
+  tripAudience(row) {
+    if (row.conversation_id) return this.memberIds(row.conversation_id);
+    if (row.shared) return null;
+    return [row.created_by];
+  }
+
+  // 通知看得到的人重新載入；before：改之前的那一筆（移到別的聊天室、取消分享時，原本看得到的人也要通知）
+  tripsChanged(row, before = null) {
     const ev = { type: 'trips-changed', id: row.id };
-    if (row.shared) this.broadcastAll(ev);
-    else this.sendToUsers([row.created_by], ev);
+    const who = [this.tripAudience(row), before ? this.tripAudience(before) : []];
+    if (who.includes(null)) this.broadcastAll(ev);
+    else this.sendToUsers(who.flat(), ev);
+  }
+
+  // 聊天室旅程的系統訊息（點了會打開旅程）。throttle：同一個人改同一趟，10 分鐘內只說一次，免得洗版
+  tripNotice(row, me, text, { throttle = false } = {}) {
+    if (!row.conversation_id) return;
+    if (throttle) {
+      this.tripNoticeAt = this.tripNoticeAt || new Map();
+      const key = `${row.id}:${me.id}`;
+      const now = Date.now();
+      if (now - (this.tripNoticeAt.get(key) || 0) < 10 * 60 * 1000) return;
+      this.tripNoticeAt.set(key, now);
+    }
+    this.addSystemMessage(row.conversation_id, text, { trip: row.id });
+  }
+
+  // 行程內容（行程表、名稱）兩個人同時改：後送出的人帶著舊的版本號 → 擋下來請他重新載入，不會蓋掉別人的修改
+  checkPlanRev(row, body, me) {
+    if (body.planRev === undefined || body.planRev === null) return; // 舊版畫面沒有帶版本號：照舊直接存
+    if (Number(body.planRev) === (row.plan_rev || 0)) return;
+    throw new HttpError(409, `「${row.title}」的行程剛被${this.tripEditorName(row, me)}修改過`);
+  }
+
+  tripEditorName(row, me) {
+    const id = row.updated_by || row.created_by;
+    if (id === me.id) return '你在另一台裝置';
+    const u = this.sql.exec(`SELECT display_name FROM users WHERE id = ?`, id).toArray()[0];
+    return u ? ` ${u.display_name} ` : '別人';
+  }
+
+  // 建立或移到某個聊天室：必須是成員
+  tripConvOf(body, me) {
+    if (body.conversationId === undefined || body.conversationId === null) return null;
+    const cid = Number(body.conversationId);
+    if (!Number.isInteger(cid) || cid <= 0) throw new HttpError(400, '聊天室編號不正確');
+    this.requireMember(cid, me.id);
+    return cid;
   }
 
   listTrips(me) {
     const rows = this.sql
       .exec(
-        `SELECT * FROM trips WHERE created_by = ? OR shared = 1
-         ORDER BY COALESCE(start_date, '9999') DESC, id DESC LIMIT 300`, me.id)
+        `SELECT * FROM trips
+          WHERE (conversation_id IS NULL AND (created_by = ? OR shared = 1))
+             OR conversation_id IN (SELECT conversation_id FROM members WHERE user_id = ?)
+          ORDER BY COALESCE(start_date, '9999') DESC, id DESC LIMIT 300`, me.id, me.id)
       .toArray();
     return json({ trips: rows.map((r) => this.pubTripSummary(r)) });
   }
@@ -2657,25 +2742,28 @@ export class ChatServer {
     return { plan, engine, notice, start: dates[0] || null, end: dates[dates.length - 1] || null };
   }
 
-  insertTrip(input, me) {
+  insertTrip(input, me, conversationId = null) {
     const r = this.computeTrip(input);
     const now = Date.now();
     return this.sql
       .exec(
         `INSERT INTO trips (title, destination, start_date, end_date, status, engine, notice, source_text, prefs,
-           form_start, form_days, plan, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+           form_start, form_days, plan, conversation_id, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         r.plan.title, r.plan.destination, r.start, r.end, r.engine, r.notice || null, input.text, input.prefs,
-        input.startDate || null, input.days || null, JSON.stringify(r.plan), me.id, now, now)
+        input.startDate || null, input.days || null, JSON.stringify(r.plan), conversationId, me.id, me.id, now, now)
       .one();
   }
 
+  // body.conversationId：建立在這個聊天室（成員都能編輯）；沒帶就是個人旅程
   async createTrip(request, me) {
     const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
     const input = this.readTripInput(body);
     if (!input.text) throw new HttpError(400, '請貼上或上傳旅遊資料');
-    const row = this.insertTrip(input, me);
+    const cid = this.tripConvOf(body, me);
+    const row = this.insertTrip(input, me, cid);
     this.tripsChanged(row);
+    this.tripNotice(row, me, `✈️ ${me.display_name} 新增了旅程「${row.title}」，大家都能一起編輯`);
     return json({ trip: this.pubTrip(row, me) });
   }
 
@@ -2695,8 +2783,13 @@ export class ChatServer {
         throw new HttpError(400, `第 ${i + 1} 趟：${e.message}`);
       }
     });
-    const rows = inputs.map((input) => this.insertTrip(input, me));
-    this.sendToUsers([me.id], { type: 'trips-changed' });
+    const cid = this.tripConvOf(body, me);
+    const rows = inputs.map((input) => this.insertTrip(input, me, cid));
+    this.sendToUsers(cid ? this.memberIds(cid) : [me.id], { type: 'trips-changed' });
+    if (cid) {
+      const names = rows.map((r) => `「${r.title}」`).join('、');
+      this.tripNotice(rows[0], me, `✈️ ${me.display_name} 新增了 ${rows.length} 趟旅程：${names}，大家都能一起編輯`);
+    }
     return json({ trips: rows.map((r) => this.pubTrip(r, me)) });
   }
 
@@ -2704,6 +2797,7 @@ export class ChatServer {
   async replanTrip(request, me, id) {
     const row = this.tripFor(me, id, { edit: true });
     const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
+    this.checkPlanRev(row, body, me);
     const addText = String(body.addText || '').replace(/\r\n/g, '\n').trim();
     const input = this.readTripInput({
       text: body.text !== undefined ? body.text : (addText ? `${row.source_text}\n\n${addText}` : row.source_text),
@@ -2723,33 +2817,77 @@ export class ChatServer {
     const updated = this.sql
       .exec(
         `UPDATE trips SET title = ?, destination = ?, start_date = ?, end_date = ?, status = 'ready', engine = ?, notice = ?,
-           source_text = ?, prefs = ?, form_start = ?, form_days = ?, plan = ?, updated_at = ?
+           source_text = ?, prefs = ?, form_start = ?, form_days = ?, plan = ?, plan_rev = plan_rev + 1, updated_by = ?, updated_at = ?
          WHERE id = ? RETURNING *`,
         r.plan.title, r.plan.destination, r.start, r.end, r.engine, r.notice || null, input.text, input.prefs,
-        input.startDate || null, input.days || null, JSON.stringify(r.plan), Date.now(), id)
+        input.startDate || null, input.days || null, JSON.stringify(r.plan), me.id, Date.now(), id)
       .one();
     this.tripsChanged(updated);
+    this.tripNotice(updated, me, `✏️ ${me.display_name} 重新規劃了旅程「${updated.title}」`, { throttle: true });
     return json({ trip: this.pubTrip(updated, me) });
   }
 
-  // 手動修改：名稱、筆記（航班、訂房代號…）、分享、行程內容
+  // 手動修改：名稱、筆記（航班、訂房代號…）、分享、行程內容、行李、記帳、移到聊天室。
+  // 多人一起編輯時不互相蓋掉：
+  //   行李、記帳 → 帶 packingBase／expensesBase（改之前的版本）就做三方合併，只套用這次真的改了的地方
+  //   筆記       → 帶 notesBase，跟伺服器上的不一樣＝別人剛改過 → 409（force: true 才覆蓋）
+  //   行程、名稱 → 帶 planRev，版本號不對＝別人剛改過 → 409
   async updateTrip(request, me, id) {
     const row = this.tripFor(me, id, { edit: true });
     const body = await this.readJson(request, 300000);
+    const parseJ = (v) => { try { return v ? JSON.parse(v) : null; } catch { return null; } };
     let { title, notes, shared, plan, start_date: startDate, end_date: endDate, destination } = row;
     let { expenses, packing_state: packing } = row;
-    if (body.expenses !== undefined) expenses = body.expenses === null ? null : JSON.stringify(this.readExpenses(body.expenses));
-    if (body.packing !== undefined) packing = body.packing === null ? null : JSON.stringify(this.readPacking(body.packing));
+    let conv = row.conversation_id || null;
+    let planChanged = false;
+
+    // 移到聊天室（成員都能編輯）／移回個人旅程：只有建立者
+    if (body.conversationId !== undefined) {
+      if (!this.tripOwnerOk(row, me)) throw new HttpError(403, '只有建立這趟旅程的人可以移動它');
+      conv = body.conversationId === null ? null : this.tripConvOf(body, me);
+      if (conv) shared = 0;
+      if (!conv && row.created_by !== me.id) throw new HttpError(403, '只有建立者可以把旅程移回個人旅程');
+    }
+    if (body.shared !== undefined) {
+      if (row.created_by !== me.id) throw new HttpError(403, '只有建立者可以分享這趟旅程');
+      if (conv) throw new HttpError(400, '聊天室的旅程只有聊天室成員看得到，不用另外分享');
+      shared = body.shared ? 1 : 0;
+    }
+    if (body.expenses !== undefined) {
+      if (body.expenses === null) expenses = null;
+      else {
+        const mine = this.readExpenses(body.expenses);
+        const merged = body.expensesBase && typeof body.expensesBase === 'object'
+          ? this.readExpenses(mergeExpenses(this.readExpenses(body.expensesBase), mine, parseJ(row.expenses)))
+          : mine;
+        expenses = JSON.stringify(merged);
+      }
+    }
+    if (body.packing !== undefined) {
+      if (body.packing === null) packing = null;
+      else {
+        const mine = this.readPacking(body.packing);
+        const merged = body.packingBase && typeof body.packingBase === 'object'
+          ? this.readPacking(mergePacking(this.readPacking(body.packingBase), mine, parseJ(row.packing_state)))
+          : mine;
+        packing = JSON.stringify(merged);
+      }
+    }
+    if (body.title !== undefined || body.plan !== undefined) this.checkPlanRev(row, body, me);
     if (body.title !== undefined) {
       title = String(body.title).trim();
       if (!title || [...title].length > 60) throw new HttpError(400, '旅程名稱需為 1–60 個字');
+      planChanged = planChanged || title !== row.title;
     }
     if (body.notes !== undefined) {
       notes = String(body.notes);
       if ([...notes].length > MAX_TRIP_NOTES) throw new HttpError(400, `筆記最長 ${MAX_TRIP_NOTES} 個字`);
+      if (typeof body.notesBase === 'string' && !body.force && body.notesBase !== (row.notes || '') && notes !== (row.notes || '')) {
+        throw new HttpError(409, `筆記剛被${this.tripEditorName(row, me)}修改過`);
+      }
     }
-    if (body.shared !== undefined) shared = body.shared ? 1 : 0;
     if (body.plan !== undefined) {
+      planChanged = true;
       const p = normalizePlan(body.plan, { title });
       title = p.title;
       destination = p.destination;
@@ -2760,16 +2898,23 @@ export class ChatServer {
     } else if (body.title !== undefined && plan) {
       try { plan = JSON.stringify({ ...JSON.parse(plan), title }); } catch {}
     }
-    const wasShared = row.shared;
     const updated = this.sql
       .exec(
         `UPDATE trips SET title = ?, notes = ?, shared = ?, plan = ?, destination = ?,
-           start_date = ?, end_date = ?, expenses = ?, packing_state = ?, updated_at = ? WHERE id = ? RETURNING *`,
-        title, notes, shared, plan, destination, startDate, endDate, expenses, packing, Date.now(), id)
+           start_date = ?, end_date = ?, expenses = ?, packing_state = ?, conversation_id = ?,
+           plan_rev = plan_rev + ?, updated_by = ?, updated_at = ? WHERE id = ? RETURNING *`,
+        title, notes, shared, plan, destination, startDate, endDate, expenses, packing, conv,
+        planChanged ? 1 : 0, me.id, Date.now(), id)
       .one();
-    // 取消分享時也要通知其他人把它從清單拿掉
-    if (wasShared && !shared) this.broadcastAll({ type: 'trips-changed', id });
-    else this.tripsChanged(updated);
+    // 原本看得到的人也要通知（取消分享、移進／移出聊天室時，讓他們把它從清單拿掉）
+    this.tripsChanged(updated, row);
+    const was = row.conversation_id || null;
+    if (was !== conv) {
+      if (was) this.addSystemMessage(was, `📦 ${me.display_name} 把旅程「${updated.title}」移出了這個聊天室`);
+      if (conv) this.tripNotice(updated, me, `✈️ ${me.display_name} 把旅程「${updated.title}」放到這個聊天室，大家都能一起編輯`);
+    } else if (planChanged) {
+      this.tripNotice(updated, me, `✏️ ${me.display_name} 更新了旅程「${updated.title}」的行程`, { throttle: true });
+    }
     return json({ trip: this.pubTrip(updated, me) });
   }
 
@@ -2822,9 +2967,10 @@ export class ChatServer {
   }
 
   deleteTrip(me, id) {
-    const row = this.tripFor(me, id, { edit: true });
+    const row = this.tripFor(me, id, { owner: true });
     this.sql.exec(`DELETE FROM trips WHERE id = ?`, id);
     this.tripsChanged(row);
+    if (row.conversation_id) this.addSystemMessage(row.conversation_id, `🗑️ ${me.display_name} 刪除了旅程「${row.title}」`);
     return json({ ok: true });
   }
 
