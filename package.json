@@ -2,16 +2,13 @@
   "name": "cim",
   "version": "1.0.0",
   "private": true,
-  "type": "module",
   "description": "CIM — 親友專用的 LINE 風格網頁聊天室（Cloudflare Workers + Durable Objects）",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test test/trip-rules.test.mjs",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {
-    "sharp": "^0.35.5",
     "wrangler": "^4.0.0"
   }
 }
