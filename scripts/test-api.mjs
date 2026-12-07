@@ -3,10 +3,10 @@
 //
 // 用法（需先在另一個終端機啟動本機伺服器）：
 //   rm -rf .wrangler/state && npm run dev      # 乾淨資料庫，第一位註冊者自動成為管理員
-//   npm test                                    # 預設打 http://127.0.0.1:8787
+//   npm run test:api                            # 預設打 http://127.0.0.1:8787
 //
 // 若資料庫已有資料，請提供既有管理員帳密：
-//   TEST_ADMIN_USER=shane TEST_ADMIN_PASS=xxxxxx npm test
+//   TEST_ADMIN_USER=shane TEST_ADMIN_PASS=xxxxxx npm run test:api
 
 const B = process.env.BASE_URL || 'http://127.0.0.1:8787';
 const PASS = 'pass123456';

@@ -3,6 +3,43 @@
 // 家庭／親友規模（數十人）用單一實例最簡單也最一致：所有資料與連線都在同一處，
 // 不需要 D1、不需要設定任何密鑰，`wrangler deploy` 完即可使用。
 
+// ▼ 小遊戲（只有 CIM 有；搬到朋友的版本時整段拿掉）
+import { GAME_KINDS, GameError, newGameState, publicGame, applyGameAction } from './games.js';
+// ▲ 小遊戲
+import {
+  FARM_MAP, FARM_W, FARM_H, FARM_SPAWN, CROPS, ENERGY_MAX, ENERGY_COST, WATER_HOURS,
+  START_MONEY, START_ITEMS, grownMs, cropStage, cropTotalMs, waterUntil,
+  taiwanDay, seasonOf, SEASONS, WEATHERS, inSeason, regrowProgressMs, weatherOf, realRain, NO_RAIN,
+  wetUntilOf, dayEndOf, nextSeasonStart,
+  ANIMALS, PRODUCTS, FEED_PRICE, LOVE_MAX, hearts, productOf, animalReadyAt, animalHasProduct, cleanAnimalName, PEN,
+  TOWN_MAP, AREAS, ARRIVE, VILLAGERS, FRIEND_MAX, friendHearts, giftPoints, friendReward, villagerOut, requestOf,
+  TALK_POINTS, REQUEST_POINTS, FOODS, TOOL_UPGRADES, isBirthday,
+  HILL_MAP, EXITS, FISH, ORES, fishSpot, isDaytime, fishChoices, pickWeighted, rocksOf, itemPrice, itemName, terrainAt,
+  DISHES, INGREDIENT_GROUPS, cookTakes, FESTIVALS, festivalOn, festivalsAfter, nextFestival, isBirthdayEvent,
+  GH_MAP, fieldArea, GOODS, MACHINES, MACHINE_SPOTS, MACHINE_BATCH, machineReadyAt, BUILDS, energyMaxOf,
+  POND_ZONE, BABY_DAYS, isBaby, canHaveBaby, babyName, PETS, PET_ZONE, petFind,
+  STORIES, STORY_HEARTS, storyDue, ACHIEVEMENTS, achievementsMet, weekStart, weeklyReportText,
+  isWetWeather, FESTIVAL_ACTIVITIES, RIDDLES, riddlesFor, activityResult, BOAT_BEATS, BBQ_STICKS,
+  TREE_SPOTS, HIVE_SPOTS, TREES, FRUITS, HIVE, treeMatureAt, treeReadyAt, hiveReadyAt,
+  MARKET_STALLS, MARKET_ZONE, isNightMarket, NIGHT_FOODS, specialsOf, GOLDFISH_MAX, RING_THROWS, ringPrize,
+  BEAUTY_RIVALS, beautyResult, HARVEST_RIVALS, harvestContest,
+  CAVE_FLOORS, CAVE_STOPS, CAVE_UP, CAVE_ARRIVE, CAVE_LAYOUTS, caveFloor, caveTier, chestLoot, CAVE_TREASURE, isAreaKey,
+  BEACH_MAP, FORAGE, forageOf, isLowTide, lowTideWindows,
+  PROJECTS, bundleOf, PROJECT_DONE_REWARD, shipPrice, ONSEN_PRICE, PRAY_ENERGY, prayerOf, ingredientItems, ingredientName,
+  HOME_MAP, DECOS, decoCheck, ingredientHave,
+  TERRACE_MAP, plantableIn, EMOTES, NOTE_MAX, cleanNote,
+  GRAZE_HOURS, grazes, grazeWeatherOk, grazePenaltyDue, HORSE, RIDE_AREAS,
+  SMITH_TOOLS, SMITH_TIERS, toolSize, toolEnergy, toolArea, areaEnergy, smithCheck, toolTitle,
+  NET, BUGS, BUG_AREAS, BUG_SLOT_H, bugSlotOf, bugTimeOf, bugsOf, bugCaught,
+  MAIL_TEXT_MAX, PARCEL_DAILY, MAIL_KEEP, cleanMail, WELCOME_LETTER, seasonLetter, letterWriter, weeklyLetter, birthdayThanks,
+  GIANTS, giantCells, giantsToday, SNOW_SPOT, SNOWMAN, isSnowDay, WISHES, WISH_MONEY, meteorNightOf, isMeteorNight, seededRandom,
+  FERTS, growRate, QUALITY, harvestQuality, withQuality, GEAR, isSprinkler, gearCovers, sprinkledSet, scaredAt, gearCheck, crowsOf, ALWAYS_WET,
+} from './farm.js';
+const ANIMAL_EMOJI = { chicken: '🐔', duck: '🦆', cow: '🐄', sheep: '🐑' };
+
+const SEASON_NAME = { spring: '春', summer: '夏', autumn: '秋', winter: '冬' };
+const SEASON_EMOJI = { spring: '🌸', summer: '🌻', autumn: '🍂', winter: '⛄' };
+const seasonsText = (list) => list.map((x) => SEASON_NAME[x]).join('、');
 import {
   planTrip, parseTripText, normalizePlan, keepFromPlan, MAX_TRIP_TEXT, MAX_BATCH, CURRENCIES,
 } from '../public/trip-rules.js';
@@ -125,29 +162,6 @@ CREATE TABLE IF NOT EXISTS events (
   created_at INTEGER NOT NULL,
   reminded INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS trips (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,
-  destination TEXT NOT NULL DEFAULT '',
-  start_date TEXT,
-  end_date TEXT,
-  status TEXT NOT NULL DEFAULT 'ready',
-  engine TEXT,
-  notice TEXT,
-  source_text TEXT NOT NULL DEFAULT '',
-  prefs TEXT NOT NULL DEFAULT '',
-  form_start TEXT,
-  form_days INTEGER,
-  plan TEXT,
-  notes TEXT NOT NULL DEFAULT '',
-  expenses TEXT,
-  packing_state TEXT,
-  shared INTEGER NOT NULL DEFAULT 0,
-  created_by INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_trips_owner ON trips (created_by);
 `;
 
 // 日系低彩度頭像色盤（柿、芥子、抹茶、青磁、藍鼠…）
@@ -658,6 +672,35 @@ CREATE TABLE IF NOT EXISTS farm_wishes (
 );
 `;
 
+// v31：旅遊行程。原本寫在 SCHEMA_V2 裡，但已經升到 v2 以上的資料庫（例如正式站的 v30）
+// 會跳過 V2 而永遠建不出這張表，啟動時查 trips 就失敗、整個聊天室起不來（2026-12-07 事故）。
+// 獨立成一版，任何舊資料庫都會補建；只新增表，不動既有資料。
+const SCHEMA_V31 = `
+CREATE TABLE IF NOT EXISTS trips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  destination TEXT NOT NULL DEFAULT '',
+  start_date TEXT,
+  end_date TEXT,
+  status TEXT NOT NULL DEFAULT 'ready',
+  engine TEXT,
+  notice TEXT,
+  source_text TEXT NOT NULL DEFAULT '',
+  prefs TEXT NOT NULL DEFAULT '',
+  form_start TEXT,
+  form_days INTEGER,
+  plan TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  expenses TEXT,
+  packing_state TEXT,
+  shared INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trips_owner ON trips (created_by);
+`;
+
 // 訊息中的網址：http(s):// 或 www. 開頭，遇到空白、引號或中文標點即結束
 // （與前端 public/app.js 的 URL_RE / trimUrlTail 保持一致）
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'`\u3000、，。！？：；（）「」『』【】《》〈〉…]+/i;
@@ -866,6 +909,120 @@ export class ChatServer {
       if (v < 2) {
         this.sql.exec(SCHEMA_V2);
         this.setSetting('schema_version', '2');
+      }
+      if (v < 3) {
+        this.sql.exec(SCHEMA_V3);
+        this.setSetting('schema_version', '3');
+      }
+      if (v < 4) {
+        this.sql.exec(SCHEMA_V4);
+        this.setSetting('schema_version', '4');
+      }
+      if (v < 6) {
+        this.sql.exec(SCHEMA_V6);
+        this.setSetting('schema_version', '6');
+      }
+      if (v < 7) {
+        this.sql.exec(SCHEMA_V7);
+        this.setSetting('schema_version', '7');
+      }
+      if (v < 8) {
+        this.sql.exec(SCHEMA_V8);
+        this.setSetting('schema_version', '8');
+      }
+      if (v < 9) {
+        this.sql.exec(SCHEMA_V9);
+        this.setSetting('schema_version', '9');
+      }
+      if (v < 10) {
+        this.sql.exec(SCHEMA_V10);
+        this.setSetting('schema_version', '10');
+      }
+      if (v < 11) {
+        this.sql.exec(SCHEMA_V11);
+        this.setSetting('schema_version', '11');
+      }
+      if (v < 12) {
+        this.sql.exec(SCHEMA_V12);
+        this.setSetting('schema_version', '12');
+      }
+      if (v < 13) {
+        this.sql.exec(SCHEMA_V13);
+        this.setSetting('schema_version', '13');
+      }
+      if (v < 14) {
+        this.sql.exec(SCHEMA_V14);
+        this.setSetting('schema_version', '14');
+      }
+      if (v < 15) {
+        this.sql.exec(SCHEMA_V15);
+        this.setSetting('schema_version', '15');
+      }
+      if (v < 16) {
+        this.sql.exec(SCHEMA_V16);
+        this.setSetting('schema_version', '16');
+      }
+      if (v < 17) {
+        this.sql.exec(SCHEMA_V17);
+        this.setSetting('schema_version', '17');
+      }
+      if (v < 18) {
+        this.sql.exec(SCHEMA_V18);
+        this.setSetting('schema_version', '18');
+      }
+      if (v < 19) {
+        this.sql.exec(SCHEMA_V19);
+        this.setSetting('schema_version', '19');
+      }
+      if (v < 20) {
+        this.sql.exec(SCHEMA_V20);
+        this.setSetting('schema_version', '20');
+      }
+      if (v < 21) {
+        this.sql.exec(SCHEMA_V21);
+        this.setSetting('schema_version', '21');
+      }
+      if (v < 22) {
+        this.sql.exec(SCHEMA_V22);
+        this.setSetting('schema_version', '22');
+      }
+      if (v < 23) {
+        this.sql.exec(SCHEMA_V23);
+        this.setSetting('schema_version', '23');
+      }
+      if (v < 24) {
+        this.sql.exec(SCHEMA_V24);
+        this.setSetting('schema_version', '24');
+      }
+      if (v < 25) {
+        this.sql.exec(SCHEMA_V25);
+        this.setSetting('schema_version', '25');
+      }
+      if (v < 26) {
+        this.sql.exec(SCHEMA_V26);
+        this.setSetting('schema_version', '26');
+      }
+      if (v < 27) {
+        this.sql.exec(SCHEMA_V27);
+        this.setSetting('schema_version', '27');
+      }
+      if (v < 28) {
+        this.sql.exec(SCHEMA_V28);
+        this.setSetting('schema_version', '28');
+      }
+      if (v < 29) {
+        this.sql.exec(SCHEMA_V29);
+        this.setSetting('schema_version', '29');
+      }
+      // ▼ 小遊戲（只有 CIM 有；搬到朋友的版本時整段拿掉）
+      if (v < 30) {
+        this.sql.exec(SCHEMA_V30);
+        this.setSetting('schema_version', '30');
+      }
+      // ▲ 小遊戲
+      if (v < 31) {
+        this.sql.exec(SCHEMA_V31);
+        this.setSetting('schema_version', '31');
       }
       // 旅程表後來加的欄位：舊資料庫補上（CREATE TABLE IF NOT EXISTS 不會改到已存在的表）
       const tripCols = this.sql.exec(`SELECT * FROM trips LIMIT 0`).columnNames;
@@ -2173,6 +2330,7 @@ export class ChatServer {
         farmGear: this.sql.exec(`SELECT * FROM farm_gear`).toArray(),
         farmNotes: this.sql.exec(`SELECT * FROM farm_notes`).toArray(),
         farmMail: this.sql.exec(`SELECT * FROM farm_mail WHERE hidden = 0`).toArray(),
+        trips: this.sql.exec(`SELECT * FROM trips`).toArray(),
         messageCount: this.sql.exec(`SELECT COUNT(*) AS c FROM messages`).one().c,
       });
     }
@@ -2185,11 +2343,21 @@ export class ChatServer {
         `SELECT id, length(content) + length(coalesce(meta, '')) AS n FROM messages
          WHERE id > ? ORDER BY id LIMIT ?`, after, EXPORT_MAX_ROWS)
       .toArray();
-    const conversations = this.sql.exec(`SELECT * FROM conversations`).toArray();
-    const members = this.sql.exec(`SELECT * FROM members`).toArray();
-    const messages = this.sql.exec(`SELECT * FROM messages`).toArray();
-    const trips = this.sql.exec(`SELECT * FROM trips`).toArray();
-    return json({ exportedAt: Date.now(), users, conversations, members, messages, trips });
+    if (!sizes.length) return json({ messages: [], next: null });
+    let used = 0;
+    let upto = 0;
+    let taken = 0;
+    for (const r of sizes) {
+      if (taken && used + r.n > EXPORT_PAGE_BYTES) break; // 至少放一則，單則最大也才 1.9MB
+      used += r.n;
+      upto = r.id;
+      taken++;
+    }
+    const messages = this.sql
+      .exec(`SELECT * FROM messages WHERE id > ? AND id <= ? ORDER BY id`, after, upto)
+      .toArray();
+    const more = taken < sizes.length || sizes.length === EXPORT_MAX_ROWS;
+    return json({ messages, next: more ? upto : null });
   }
 
   // ---------- 表情回應、投票、公告 ----------

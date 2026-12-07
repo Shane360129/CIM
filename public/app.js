@@ -49,6 +49,7 @@ const ICONS = {
   pause: '<rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   reply: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -185,6 +186,8 @@ const state = {
   customStickers: null,       // 自訂貼圖清單（懶載入）
   stickerMap: new Map(),      // sticker id -> data URL
   toolTab: 'shopping',
+  toolsOpen: false,          // 聊天室小工具彈窗是否開著（決定要不要即時重畫）
+  foodGroups: null,          // 「今天吃什麼」勾選的類別（懶載入自 localStorage）
   trips: [],                  // 旅遊行程清單（摘要）
   currentTrip: null,          // 正在看的旅程 id
   tripDetail: null,           // 正在看的旅程完整資料
@@ -454,7 +457,7 @@ function switchTab(tab) {
   $('trips').classList.toggle('hidden', tab !== 'trips');
   if (tab === 'friends') renderFriends();
   if (tab === 'settings') renderSettings();
-  if (tab === 'tools') renderTools();
+  // 小工具已移進聊天室彈窗（openToolsModal），不再是底部分頁
   if (tab === 'trips') {
     if (!location.hash.startsWith('#trips')) setTripHash(state.currentTrip);
     renderTrips();
@@ -5336,7 +5339,7 @@ async function downloadBackup() {
   $('toast-root').append(bar);
   try {
     const meta = await api('/api/admin/export');
-    const head = { exportedAt: meta.exportedAt, users: meta.users, conversations: meta.conversations, members: meta.members };
+    const head = { exportedAt: meta.exportedAt, users: meta.users, conversations: meta.conversations, members: meta.members, trips: meta.trips || [] };
     const parts = [JSON.stringify(head).slice(0, -1) + ',"messages":[\n'];
     let after = 0;
     let done = 0;
