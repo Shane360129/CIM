@@ -49,7 +49,9 @@ const ICONS = {
   pause: '<rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   reply: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
-  globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
 };
 
 function iconSvg(name) {
@@ -183,8 +185,9 @@ const state = {
   customStickers: null,       // 自訂貼圖清單（懶載入）
   stickerMap: new Map(),      // sticker id -> data URL
   toolTab: 'shopping',
-  toolsOpen: false,          // 聊天室小工具彈窗是否開著（決定要不要即時重畫）
-  foodGroups: null,          // 「今天吃什麼」勾選的類別（懶載入自 localStorage）
+  trips: [],                  // 旅遊行程清單（摘要）
+  currentTrip: null,          // 正在看的旅程 id
+  tripDetail: null,           // 正在看的旅程完整資料
   rec: null,                  // 錄音中：{ recorder, chunks, timer, seconds, stream }
   audio: null,                // 播放中：{ el, mid, posEl, btnEl }
 };
@@ -225,16 +228,28 @@ function msgPreview(m) {
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
-  if (options.body !== undefined && !(options.body instanceof FormData)) {
+  let { timeout, ...opts } = options;
+  if (opts.body !== undefined && !(opts.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
-    options = { ...options, body: JSON.stringify(options.body) };
+    opts = { ...opts, body: JSON.stringify(opts.body) };
   }
   if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
   let res;
+  let timer = null;
   try {
-    res = await fetch(path, { ...options, headers });
+    if (timeout) {
+      const ac = new AbortController();
+      timer = setTimeout(() => ac.abort(), timeout);
+      opts = { ...opts, signal: ac.signal };
+    }
+    res = await fetch(path, { ...opts, headers });
   } catch {
-    throw new Error('無法連線到伺服器，請檢查網路');
+    // 連不上（離線、逾時）：標記起來，旅遊頁會改用存在這台裝置的資料
+    const err = new Error('無法連線到伺服器，請檢查網路');
+    err.offline = true;
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
   let data = null;
   try { data = await res.json(); } catch { /* 非 JSON */ }
@@ -250,6 +265,7 @@ function sessionExpired() {
   if (!state.token) return;
   state.token = null;
   localStorage.removeItem('cim_token');
+  resetTripsOnLogout();
   stopWs();
   showAuth();
   toast('登入已過期，請重新登入');
@@ -370,12 +386,15 @@ async function submitAuth(e) {
 /* ---------- 進入主畫面 ---------- */
 
 async function enterApp() {
+  leaveOfflineMode();
   $('auth').classList.add('hidden');
   $('app').classList.remove('hidden');
   await Promise.all([loadUsers(), loadConvs()]);
+  offlineRememberMe();
+  flushTripQueue();
   renderFriends();
   renderSettings();
-  switchTab('chats');
+  switchTab(location.hash.startsWith('#trips') ? 'trips' : 'chats');
   connectWs();
   updateNotifBanner();
   syncPushSubscription();
@@ -430,9 +449,21 @@ function switchTab(tab) {
   $('tab-chats').classList.toggle('hidden', tab !== 'chats');
   $('tab-friends').classList.toggle('hidden', tab !== 'friends');
   $('tab-settings').classList.toggle('hidden', tab !== 'settings');
+  // 旅遊行程是獨立的整頁版面：隱藏左側面板與聊天視窗
+  document.body.classList.toggle('trips-mode', tab === 'trips');
+  $('trips').classList.toggle('hidden', tab !== 'trips');
   if (tab === 'friends') renderFriends();
   if (tab === 'settings') renderSettings();
+  if (tab === 'tools') renderTools();
+  if (tab === 'trips') {
+    if (!location.hash.startsWith('#trips')) setTripHash(state.currentTrip);
+    renderTrips();
+  } else {
+    if (location.hash.startsWith('#trips')) history.replaceState(null, '', location.pathname + location.search);
+    document.body.classList.remove('trip-open');
+  }
   document.body.classList.remove('chat-open');
+  updateOfflinePill();
 }
 
 /* ---------- 聊天清單 ---------- */
@@ -850,6 +881,7 @@ function renderSettings() {
       try { await api('/api/logout', { method: 'POST' }); } catch {}
       state.token = null;
       localStorage.removeItem('cim_token');
+      resetTripsOnLogout();
       stopWs();
       closeChat();
       showAuth();
@@ -1962,6 +1994,7 @@ function stopHeartbeat() {
 }
 
 async function resync() {
+  flushTripQueue();
   try {
     await Promise.all([loadUsers(), loadConvs()]);
     renderFriends();
@@ -2011,6 +2044,7 @@ function handleWsEvent(ev) {
     case 'shopping-changed': if (state.toolsOpen && state.toolTab === 'shopping') renderShopping(); break;
     case 'events-changed': if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); break;
     case 'event-reminder': handleEventReminder(ev); break;
+    case 'trips-changed': handleTripsChanged(ev); break;
   }
 }
 
@@ -2587,6 +2621,7 @@ async function doInstall() {
 function forceLogout(msg) {
   state.token = null;
   localStorage.removeItem('cim_token');
+  resetTripsOnLogout();
   stopWs();
   closeChat();
   showAuth();
@@ -3385,6 +3420,1847 @@ function handleEventReminder(ev) {
   if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar();
 }
 
+/* ---------- 旅遊行程（獨立頁面）---------- */
+
+const TRIP_CAT_EMOJI = {
+  景點: '📍', 餐食: '🍽️', 交通: '🚆', 住宿: '🏨', 購物: '🛍️', 活動: '🎟️', 休息: '☕', 其他: '📝',
+};
+const TRIP_CATS = Object.keys(TRIP_CAT_EMOJI);
+const TRIP_ENGINE_LABEL = { rules: '依規則自動規劃' };
+const MAX_TRIP_TEXT = 30000;
+const MAX_TRIP_BATCH = 20;
+const TRIP_SEP_LINE = '==== 下一趟 ====';
+const EXPENSE_CAT_EMOJI = { 餐飲: '🍜', 交通: '🚃', 住宿: '🏨', 門票: '🎫', 購物: '🛍️', 其他: '🧾' };
+const EXPENSE_CATS = Object.keys(EXPENSE_CAT_EMOJI);
+const MAX_EXPENSES = 500;
+
+// 規則引擎（/trip-rules.js）和伺服器是同一份程式：瀏覽器用它即時檢查、預覽排程、匯出、產生地圖連結，不連任何外部服務
+let TR = null;
+let trLoading = null;
+function loadTripRules() {
+  if (TR) return Promise.resolve(TR);
+  if (!trLoading) {
+    trLoading = import('/trip-rules.js')
+      .then((m) => { TR = m; return m; })
+      .catch((e) => { trLoading = null; throw e; });
+  }
+  return trLoading;
+}
+
+const tripPad = (n) => String(n).padStart(2, '0');
+const tripClone = (v) => JSON.parse(JSON.stringify(v));
+const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${tripPad(d.getMonth() + 1)}-${tripPad(d.getDate())}`;
+}
+
+function fmtTripDate(iso, withWeekday = true) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${m}/${d}` + (withWeekday ? `（${WEEKDAYS[dt.getDay()]}）` : '');
+}
+
+function tripDateRange(t) {
+  if (!t.startDate) return '';
+  const y = t.startDate.slice(0, 4);
+  const s = `${y}/${fmtTripDate(t.startDate, false)}`;
+  return t.endDate && t.endDate !== t.startDate ? `${s} – ${fmtTripDate(t.endDate, false)}` : s;
+}
+
+function fmtMoney(n, cur) {
+  const c = TR && TR.CURRENCIES[cur];
+  const s = (Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return c ? `${c.symbol}${s}` : `${s} ${cur}`;
+}
+
+function downloadFile(name, content, type) {
+  const blob = new Blob([content], { type });
+  const a = el('a', { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+const tripFileName = (trip, suffix, ext) => `${trip.title.replace(/[\\/:*?"<>|]/g, '_')}${suffix}.${ext}`;
+
+// 網址同步：#trips 或 #trips/12，方便加書籤、重新整理後回到同一頁
+function setTripHash(id) {
+  const h = id ? `#trips/${id}` : '#trips';
+  if (location.hash !== h) history.replaceState(null, '', h);
+}
+
+/* ---------- 旅程存在這台裝置：沒有網路也能打開（登出時清掉）---------- */
+
+const OFFLINE_KEY = 'cim_offline_v1';
+const OFFLINE_MAX_DETAILS = 12;
+let offlineMode = false;   // 開啟 App 時連不上伺服器，用存下的資料進入
+let offlineCache;          // 記憶體裡的副本（undefined＝還沒讀）
+let offlineRetryTimer = null;
+
+function offlineMem() {
+  if (offlineCache === undefined) {
+    offlineCache = null;
+    try {
+      const d = JSON.parse(localStorage.getItem(OFFLINE_KEY) || 'null');
+      if (d && d.v === 1 && d.details && typeof d.details === 'object') offlineCache = d;
+    } catch {}
+  }
+  // 換了帳號：前一個人的資料不給看
+  if (offlineCache && state.me && offlineCache.uid !== state.me.id) offlineClear();
+  return offlineCache;
+}
+
+function offlineClear() {
+  offlineCache = null;
+  try { localStorage.removeItem(OFFLINE_KEY); } catch {}
+}
+
+function offlineSave(mutate) {
+  if (!state.me) return;
+  const d = offlineMem() || { v: 1, uid: state.me.id, me: null, users: [], trips: [], details: {}, queue: [] };
+  offlineCache = d;
+  mutate(d);
+  d.uid = state.me.id;
+  d.savedAt = Date.now();
+  for (;;) {
+    try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(d)); return; } catch {
+      // 空間不夠：丟掉最久沒打開的旅程再試
+      const ids = Object.keys(d.details).sort((a, b) => (d.details[a]._at || 0) - (d.details[b]._at || 0));
+      if (!ids.length) return;
+      delete d.details[ids[0]];
+    }
+  }
+}
+
+const slimUser = (u) => { const { avatar, ...rest } = u; return rest; };
+const tripSummaryOf = (t) => ({
+  id: t.id, title: t.title, destination: t.destination, startDate: t.startDate, endDate: t.endDate,
+  status: t.status, shared: t.shared, createdBy: t.createdBy, createdAt: t.createdAt, updatedAt: t.updatedAt,
+});
+const isUpcomingTrip = (t, today) => !t.endDate || t.endDate >= today;
+
+function offlineRememberMe() {
+  offlineSave((d) => {
+    d.me = slimUser(state.me);
+    d.users = [...state.users.values()].map(slimUser);
+  });
+}
+
+// 只留最多 12 趟：即將出發的優先，其次是最近打開的；已刪除的旅程一併清掉
+function pruneOffline(d) {
+  const ids = new Set((d.trips || []).map((t) => t.id));
+  const today = todayIso();
+  const list = Object.values(d.details).filter((t) => ids.has(t.id));
+  list.sort((a, b) => (isUpcomingTrip(b, today) - isUpcomingTrip(a, today)) || ((b._at || 0) - (a._at || 0)));
+  d.details = Object.fromEntries(list.slice(0, OFFLINE_MAX_DETAILS).map((t) => [t.id, t]));
+}
+
+function cacheTripDetail(trip) {
+  if (!trip || !trip.id || !trip.plan || !state.me) return;
+  const d = offlineMem();
+  const c = d && d.details[trip.id];
+  if (c && c.updatedAt === trip.updatedAt) return;
+  offlineSave((dd) => {
+    dd.details[trip.id] = { ...trip, _at: Date.now() };
+    if (!dd.trips.some((t) => t.id === trip.id)) dd.trips.push(tripSummaryOf(trip));
+    pruneOffline(dd);
+  });
+}
+
+function offlineTrip(id) {
+  const d = offlineMem();
+  return (d && d.details[id]) || null;
+}
+
+// 先把即將出發的旅程存下來，到了國外沒網路也能看
+let prefetchTimer = null;
+function schedulePrefetch() {
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(prefetchTrips, 1500);
+}
+
+async function prefetchTrips() {
+  if (offlineMode || !state.me) return;
+  const today = todayIso();
+  const want = (state.trips || []).filter((t) => isUpcomingTrip(t, today) && t.status !== 'error')
+    .sort((a, b) => (a.startDate || '9999').localeCompare(b.startDate || '9999'))
+    .slice(0, 8);
+  for (const t of want) {
+    const c = offlineTrip(t.id);
+    if (c && c.updatedAt === t.updatedAt) continue;
+    try {
+      const data = await api(`/api/trips/${t.id}`);
+      cacheTripDetail(data.trip);
+    } catch (e) {
+      if (e.offline) return;
+    }
+  }
+}
+
+// 離線時改的行李勾選、記帳、筆記：先存在這台裝置，連線後再送出
+function queueTripSave(id, field, value) {
+  offlineSave((d) => {
+    d.queue = (d.queue || []).filter((q) => !(q.id === id && q.field === field));
+    d.queue.push({ id, field, value, at: Date.now() });
+    if (d.details[id]) d.details[id][field] = value;
+  });
+  updateOfflinePill();
+}
+
+let tripFlushing = false;
+async function flushTripQueue() {
+  const d = offlineMem();
+  if (tripFlushing || offlineMode || !state.token || !d || !d.queue || !d.queue.length) return;
+  tripFlushing = true;
+  let synced = 0;
+  try {
+    for (const q of [...d.queue]) {
+      try {
+        const data = await tripPatch(q.id, { [q.field]: q.value });
+        synced++;
+        const cur = state.tripDetail;
+        if (cur && cur.id === q.id) { cur[q.field] = data.trip[q.field]; cur.updatedAt = data.trip.updatedAt; }
+      } catch (e) {
+        if (e.offline) break;
+        toast(`離線時的修改無法同步：${e.message}`);
+      }
+      offlineSave((dd) => { dd.queue = (dd.queue || []).filter((x) => x !== q); });
+    }
+  } finally {
+    tripFlushing = false;
+    updateOfflinePill();
+  }
+  if (synced) toast(`已同步離線時的 ${synced} 筆修改`);
+}
+
+const tripsOffline = () => offlineMode || navigator.onLine === false;
+
+function updateOfflinePill() {
+  const pill = $('offline-pill');
+  if (!pill) return;
+  const d = state.me ? offlineMem() : null;
+  const pending = d && d.queue ? d.queue.length : 0;
+  const off = !!state.me && (offlineMode || (state.tab === 'trips' && navigator.onLine === false));
+  pill.classList.toggle('hidden', !off && !pending);
+  pill.textContent = off
+    ? `📴 離線中・只能看存在這台裝置的旅程${pending ? `（${pending} 筆修改等連線後同步）` : ''}`
+    : `🔄 ${pending} 筆離線時的修改同步中…`;
+}
+
+async function retryOnline() {
+  // 還有沒存的輸入就先不重新整理，等下一次
+  if (!offlineMode || !state.token || tripFormDirty || tripDetailDirty()) return;
+  try {
+    await api('/api/me');
+    location.reload();
+  } catch {}
+}
+
+// 開 App 時連不上伺服器：用存在這台裝置的資料進入（只能看旅程）
+function enterOfflineMode() {
+  const d = offlineMem();
+  if (!d || !d.me) return false;
+  offlineMode = true;
+  state.me = d.me;
+  state.users = new Map((d.users || []).map((u) => [u.id, u]));
+  if (!state.users.has(d.me.id)) state.users.set(d.me.id, d.me);
+  state.trips = d.trips || [];
+  $('auth').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  document.body.classList.add('offline-mode');
+  renderChatList();
+  renderFriends();
+  renderSettings();
+  switchTab('trips');
+  clearInterval(offlineRetryTimer);
+  offlineRetryTimer = setInterval(retryOnline, 30000);
+  updateOfflinePill();
+  return true;
+}
+
+function leaveOfflineMode() {
+  offlineMode = false;
+  clearInterval(offlineRetryTimer);
+  offlineRetryTimer = null;
+  document.body.classList.remove('offline-mode');
+  updateOfflinePill();
+}
+
+// 登出、被登出：清掉存在這台裝置的旅程資料
+function resetTripsOnLogout() {
+  leaveOfflineMode();
+  offlineClear();
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('cim_trip_pack_')) localStorage.removeItem(k);
+  } catch {}
+  for (const st of packLocal.values()) clearTimeout(st.timer);
+  packLocal.clear();
+  state.trips = [];
+  state.currentTrip = null;
+  state.tripDetail = null;
+  $('trip-list').textContent = '';
+  $('trip-view').textContent = '';
+  $('trip-view').classList.add('hidden');
+  $('trip-empty').classList.remove('hidden');
+  document.body.classList.remove('trip-open');
+}
+
+/* ---------- 旅程清單 ---------- */
+
+async function loadTrips() {
+  if (offlineMode) {
+    const d = offlineMem();
+    state.trips = (d && d.trips) || [];
+    renderTripList();
+    return;
+  }
+  try {
+    const data = await api('/api/trips');
+    state.trips = data.trips;
+    const d = offlineMem();
+    if (!d || JSON.stringify(d.trips) !== JSON.stringify(data.trips)) {
+      offlineSave((dd) => { dd.trips = data.trips; pruneOffline(dd); });
+    }
+    schedulePrefetch();
+  } catch (e) {
+    const d = e.offline ? offlineMem() : null;
+    if (!d) throw e;
+    state.trips = d.trips || [];
+  }
+  renderTripList();
+}
+
+function renderTripList() {
+  const box = $('trip-list');
+  box.textContent = '';
+  const trips = state.trips || [];
+  if (!trips.length) {
+    box.append(el('div', { class: 'list-empty', text: '還沒有任何旅程。\n依規則寫下機票、住宿、想去的地方，\n程式會自動排好每日行程！' }));
+    return;
+  }
+  const today = todayIso();
+  const off = tripsOffline();
+  const groups = [
+    ['即將出發／進行中', trips.filter((t) => isUpcomingTrip(t, today))],
+    ['過去的旅程', trips.filter((t) => !isUpcomingTrip(t, today))],
+  ];
+  for (const [label, list] of groups) {
+    if (!list.length) continue;
+    box.append(el('div', { class: 'list-section', text: label }));
+    for (const t of list) {
+      const sub = [];
+      const unavailable = off && !offlineTrip(t.id);
+      if (unavailable) sub.push('沒有存在這台裝置');
+      if (t.status === 'generating') sub.push('✨ 規劃中…');
+      else if (t.status === 'error') sub.push('⚠️ 規劃失敗');
+      if (t.destination) sub.push(t.destination);
+      if (t.startDate) sub.push(tripDateRange(t));
+      if (t.createdBy !== state.me.id) sub.push(`${nameOf(t.createdBy)} 分享`);
+      else if (t.shared) sub.push('已分享');
+      box.append(el('button', {
+        class: 'row trip-row' + (state.currentTrip === t.id ? ' active' : '') + (unavailable ? ' dim' : ''),
+        onclick: async () => { if (await confirmLeaveTripForm()) openTrip(t.id); },
+      },
+      el('div', { class: 'trip-badge' }, t.startDate
+        ? [el('div', { class: 'em', text: `${+t.startDate.slice(5, 7)}月` }), el('div', { class: 'ed', text: String(+t.startDate.slice(8, 10)) })]
+        : icon('plane', 20)),
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-name', text: t.title }),
+        el('div', { class: 'row-sub', text: sub.join(' · ') || '尚未排定日期' }))));
+    }
+  }
+}
+
+function showTripMain(node, { keepScroll = false } = {}) {
+  $('trip-empty').classList.add('hidden');
+  const view = $('trip-view');
+  const old = view.querySelector('.trip-body');
+  const top = keepScroll && old ? old.scrollTop : 0;
+  view.classList.remove('hidden');
+  view.dataset.loading = '';
+  view.textContent = '';
+  view.append(node);
+  const body = view.querySelector('.trip-body');
+  if (body) body.scrollTop = top;
+  document.body.classList.add('trip-open');
+}
+
+function closeTrip() {
+  state.currentTrip = null;
+  state.tripDetail = null;
+  tripFormDirty = false;
+  $('trip-view').classList.add('hidden');
+  $('trip-view').textContent = '';
+  $('trip-empty').classList.remove('hidden');
+  document.body.classList.remove('trip-open');
+  setTripHash(null);
+  renderTripList();
+}
+
+// 表單打了字還沒送出：離開前先問一下
+let tripFormDirty = false;
+async function confirmLeaveTripForm() {
+  if (!tripFormDirty || $('trip-view').dataset.loading !== 'form') return true;
+  if (!(await confirmModal('放棄輸入的內容？', '剛剛輸入的行程資料還沒送出，離開就不見了。'))) return false;
+  tripFormDirty = false;
+  return true;
+}
+
+function tripHeader(title, sub, actions = []) {
+  return el('header', { class: 'chat-header trip-header' },
+    el('button', {
+      class: 'icon-btn only-mobile', 'aria-label': '返回',
+      onclick: async () => { if (await confirmLeaveTripForm()) closeTrip(); },
+    }, icon('back')),
+    el('div', { class: 'chat-title-wrap' },
+      el('div', { class: 'chat-title', text: title }),
+      sub ? el('div', { class: 'chat-sub', text: sub }) : null),
+    actions);
+}
+
+/* ---------- 上傳文字檔 ---------- */
+
+// 讀文字檔：支援 UTF-8、UTF-16（含 BOM）以及台灣常見的 Big5 編碼
+async function readTextFile(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (buf[0] === 0xFF && buf[1] === 0xFE) return new TextDecoder('utf-16le').decode(buf);
+  if (buf[0] === 0xFE && buf[1] === 0xFF) return new TextDecoder('utf-16be').decode(buf);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, '');
+  } catch {
+    try { return new TextDecoder('big5').decode(buf); } catch { return new TextDecoder().decode(buf); }
+  }
+}
+
+// → [{ name, text }]
+async function readTripFiles(files) {
+  const out = [];
+  for (const f of files) {
+    if (f.size > 2 * 1024 * 1024) { toast(`「${f.name}」太大了（上限 2MB）`); continue; }
+    if (/\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|heic|zip)$/i.test(f.name)) {
+      toast(`「${f.name}」不是純文字檔，請另存成 .txt 或直接複製內容貼上`);
+      continue;
+    }
+    const text = (await readTextFile(f)).replace(/\r\n?/g, '\n').trim();
+    if (text) out.push({ name: f.name.replace(/\.[^.]+$/, '') || f.name, text });
+  }
+  return out;
+}
+
+// 多個檔案：各自一趟（用「下一趟」分隔線隔開，沒寫名稱的用檔名當旅程名稱），或合併成同一趟
+function joinTripFiles(files, separate) {
+  if (!separate) return files.map((f) => (files.length > 1 ? `// 檔案：${f.name}\n${f.text}` : f.text)).join('\n\n');
+  return files.map((f) => {
+    const hasTitle = TR ? !!TR.parseTripText(f.text).meta.title : /^\s*(旅程|行程名稱|旅程名稱)\s*[:：]/m.test(f.text);
+    return hasTitle ? f.text : `旅程：${f.name}\n${f.text}`;
+  }).join(`\n\n${TRIP_SEP_LINE}\n\n`);
+}
+
+// 讓 textarea 可以按按鈕上傳，也能把檔案直接拖進來；allowSplit：可以選「每個檔案各一趟」
+function attachTripFileInput(textarea, button, onChange, { allowSplit = false } = {}) {
+  const add = async (fileList) => {
+    if (!fileList || !fileList.length) return;
+    const files = await readTripFiles([...fileList]);
+    if (!files.length) return;
+    await loadTripRules().catch(() => {});
+    const cur = textarea.value.trim();
+    let separate = false;
+    if (allowSplit && (files.length > 1 || cur)) {
+      const choice = await openSheet(files.length > 1
+        ? [
+          { label: `每個檔案各建立一趟旅程（共 ${files.length} 趟）`, value: 'split' },
+          { label: '全部合併成同一趟旅程', value: 'merge' },
+        ]
+        : [
+          { label: '當成另一趟旅程（和目前的內容分開）', value: 'split' },
+          { label: '接在目前內容的後面（同一趟）', value: 'merge' },
+        ]);
+      if (!choice) return;
+      separate = choice === 'split';
+    }
+    const text = joinTripFiles(files, separate);
+    textarea.value = cur ? `${cur}\n\n${separate ? `${TRIP_SEP_LINE}\n\n` : ''}${text}` : text;
+    onChange();
+    toast(`已讀入 ${files.length} 個檔案`);
+  };
+  button.addEventListener('click', () => {
+    const input = $('trip-file-input');
+    input.value = '';
+    input.onchange = () => add(input.files);
+    input.click();
+  });
+  textarea.addEventListener('dragover', (e) => { e.preventDefault(); textarea.classList.add('drag'); });
+  textarea.addEventListener('dragleave', () => textarea.classList.remove('drag'));
+  textarea.addEventListener('drop', (e) => {
+    e.preventDefault();
+    textarea.classList.remove('drag');
+    add(e.dataTransfer.files);
+  });
+}
+
+/* ---------- 輸入規則 ---------- */
+
+// 輸入規則的範本（「插入範本」按鈕會貼進輸入框）
+const TRIP_TEMPLATE = `旅程：京阪 5 日親子遊
+出發：2026/12/20
+天數：5
+旅伴：爸媽、小孩
+人數：4
+節奏：輕鬆
+預算：每人 4 萬
+住宿：難波○○飯店 12/20-12/22
+住宿：京都四條△△旅館 12/22-12/24
+
+Day 1
+07:30 桃園機場起飛 #交通
+11:00 抵達關西機場 #交通 // 搭南海電鐵到難波
+晚上 道頓堀 @大阪
+
+Day 3 京都
+09:00-11:00 和服體驗 @京都 // 已預約
+
+Day 5
+18:20 關西機場起飛 #交通
+
+必去：
+- 環球影城
+- !清水寺 @京都 營業 06:00-18:00
+
+想去：
+- 伏見稻荷 @京都
+- 嵐山 @京都
+- 奈良公園 @奈良
+- 大阪城 @大阪
+- 京都國立博物館 @京都 公休 週一
+
+想吃：燒肉、一蘭拉麵 @大阪、湯豆腐 @京都`;
+
+// 輸入規則說明（和 README「旅遊行程輸入規則」一致）
+const TRIP_RULES = [
+  ['基本資料', '「欄位：內容」一行一個：旅程、出發、天數、目的地、旅伴、人數、節奏（輕鬆／一般／緊湊）、預算、住宿。'],
+  ['住宿', '「住宿：飯店 12/20-12/22」表示 12/20、12/21 兩晚；寫在某一天底下就是那天晚上住哪。'],
+  ['每一天', '單獨一行寫 Day 1、D1、第一天、12/20 或 2026-12-20，後面的字會變成當天主題（例：Day 3 京都）。'],
+  ['行程項目', '一行一件事：[時間] 要做的事 [@地點] [#分類] [// 備註]。時間可寫 09:00、9:00-11:30，或早上／中午／下午／傍晚／晚上。'],
+  ['分類', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息；沒寫會依關鍵字自動判斷（機場→交通、拉麵→餐食…）。'],
+  ['想去清單', '「想去：」底下一行一個（或用、隔開），遇到空行就結束；程式會自動分配到有空的日子，同一區的排在同一天。'],
+  ['必去', '前面加 ! 或 ★、後面加（必去），或列在「必去：」清單 → 最優先排入，天數不夠時最後才被捨棄。'],
+  ['營業時間', '項目後面寫「營業 09:00-17:00」「公休 週一」，排程會避開還沒開門、已經關門的時段和公休日。'],
+  ['想吃清單', '「想吃：燒肉、拉麵」會排進各天的午餐、晚餐（「必吃：」優先）；沒指定的餐會補上「午餐／晚餐」。'],
+  ['區域與移動', '「區域：嵐山＝竹林、渡月橋」把地名歸成同一區；「移動：大阪-京都 50」設定兩區之間要幾分鐘。'],
+  ['全天行程', '寫「全天」或主題樂園（環球影城、迪士尼…）會占掉一整天。'],
+  ['多趟旅程', '單獨一行寫「==== 下一趟 ====」把旅程隔開，一次匯入就會建立好幾趟。'],
+  ['其他', '空行、----、// 開頭的行會被忽略。'],
+];
+
+function tripRulesCard() {
+  return el('details', { class: 'trip-card trip-rules' },
+    el('summary', { text: '📖 輸入規則（怎麼寫，程式才看得懂）' }),
+    el('dl', null, TRIP_RULES.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
+    el('p', { class: 'trip-hint', text: '排程規則：節奏「一般」每天 09:00 出門、21:00 前回飯店；「輕鬆」09:30–20:30、景點多待一點；「緊湊」08:30–21:30。有長輩或小孩會晚 30 分鐘出門、早 30 分鐘回飯店。抵達後預留 1.5 小時、國際線起飛前 3 小時出發；同一區的項目之間抓 30 分鐘移動，跨區依移動時間表（例：大阪↔京都約 50 分鐘）。' }));
+}
+
+/* ---------- 新增／修改旅程的表單（即時逐行檢查、排程預覽、一次建立多趟）---------- */
+
+const TRIP_LINE_ICON = { meta: '🧾', day: '📅', item: '📍', list: '📝', wish: '📝', skip: '⏭️', sentence: '💬' };
+
+function keepSummary(plan) {
+  const locked = plan.days.reduce((n, d) => n + d.items.filter((it) => it.locked).length, 0);
+  const titles = plan.days.filter((d) => d.titleLocked).length;
+  const hidden = (plan.hidden || []).length;
+  const parts = [];
+  if (locked) parts.push(`📌 固定的 ${locked} 項`);
+  if (hidden) parts.push(`刪掉的 ${hidden} 項`);
+  if (titles) parts.push(`改過主題的 ${titles} 天`);
+  return { total: locked + hidden + titles, parts };
+}
+
+function tripForm({ heading, sub, values = {}, submitLabel, mode, trip, onSubmit }) {
+  const isNew = mode === 'new';
+  const titleIn = el('input', { placeholder: '旅程名稱（可留空，會依目的地自動命名）', maxlength: 60 });
+  titleIn.value = values.title || '';
+  const dateIn = el('input', { type: 'date', title: '出發日（會覆蓋文字裡的「出發：」）', 'aria-label': '出發日' });
+  dateIn.value = values.startDate || '';
+  const daysIn = el('input', { type: 'number', min: 1, max: 30, placeholder: '天數（可留空）', inputmode: 'numeric', 'aria-label': '天數' });
+  daysIn.value = values.days || '';
+  const prefsIn = el('input', { placeholder: '旅伴與節奏（例：帶爸媽、輕鬆）', maxlength: 500 });
+  prefsIn.value = values.prefs || '';
+  const batchHint = el('p', { class: 'trip-hint hidden', text: '偵測到好幾趟旅程：名稱、出發日、天數請寫在各趟的文字裡（旅程：、出發：、天數：）；「旅伴與節奏」會套用到每一趟。' });
+  const textIn = el('textarea', {
+    class: 'trip-textarea', spellcheck: 'false',
+    placeholder: '依照下面的規則輸入，或按「插入範本」照著改…',
+    maxlength: isNew ? MAX_TRIP_TEXT * 4 : MAX_TRIP_TEXT,
+  });
+  textIn.value = values.text || '';
+  const initialText = textIn.value;
+  tripFormDirty = false;
+  const counter = el('span', { class: 'trip-counter' });
+  const uploadBtn = el('button', { class: 'btn btn-ghost btn-small', type: 'button' }, icon('upload', 16), ' 上傳文字檔');
+  const templateBtn = el('button', {
+    class: 'btn btn-ghost btn-small', type: 'button', text: '插入範本',
+    onclick: async () => {
+      if (textIn.value.trim() && !(await confirmModal('插入範本', '會用範本取代目前輸入框的內容，確定嗎？'))) return;
+      textIn.value = TRIP_TEMPLATE;
+      onText();
+      textIn.focus();
+    },
+  });
+
+  // 重新規劃：保留在畫面上做的修改（📌 固定的項目、刪掉的項目、改過的主題）
+  let keepCb = null;
+  let keepRow = null;
+  const kept = !isNew && trip && trip.plan ? keepSummary(trip.plan) : null;
+  if (kept && kept.total) {
+    keepCb = el('input', { type: 'checkbox' });
+    keepCb.checked = true;
+    keepCb.addEventListener('change', () => schedule());
+    keepRow = el('label', { class: 'trip-keep' }, keepCb,
+      el('span', { text: `保留我在畫面上做的修改（${kept.parts.join('、')}）。取消勾選＝完全依文字重排。` }));
+  }
+
+  // 即時檢查面板
+  const status = el('div', { class: 'trip-check-status' });
+  const tabLines = el('button', { class: 'trip-tab active', type: 'button', text: '逐行檢查', onclick: () => setTab('lines') });
+  const tabPlan = el('button', { class: 'trip-tab', type: 'button', text: '排程預覽', onclick: () => setTab('plan') });
+  const warnCb = el('input', { type: 'checkbox' });
+  warnCb.addEventListener('change', () => renderPanel());
+  const warnWrap = el('label', { class: 'trip-warn-only' }, warnCb, el('span', { text: '只看要注意的' }));
+  const panelBody = el('div', { class: 'trip-check-body' });
+  const check = el('div', { class: 'trip-check' }, el('div', { class: 'trip-tabs' }, tabLines, tabPlan, warnWrap), panelBody);
+
+  const err = el('div', { class: 'modal-error hidden' });
+  const showErr = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+  const submit = el('button', { class: 'btn btn-primary btn-block trip-submit', type: 'button', text: submitLabel });
+
+  let analysis = [];
+  let tab = 'lines';
+  let pvTrip = 0;
+  let timer = null;
+
+  function schedule() { clearTimeout(timer); timer = setTimeout(runPreview, 300); }
+  function onText() {
+    tripFormDirty = textIn.value !== initialText;
+    updateCounter();
+    schedule();
+  }
+  function updateCounter() {
+    const len = textIn.value.length;
+    counter.textContent = analysis.length > 1 ? `${len} 字・${analysis.length} 趟（每趟上限 ${MAX_TRIP_TEXT} 字）` : `${len} / ${MAX_TRIP_TEXT}`;
+  }
+  function setTab(t) {
+    tab = t;
+    tabLines.classList.toggle('active', t === 'lines');
+    tabPlan.classList.toggle('active', t === 'plan');
+    renderPanel();
+  }
+
+  function runPreview() {
+    if (!TR) {
+      status.textContent = '正在載入規則…';
+      loadTripRules().then(runPreview, () => {
+        status.textContent = '⚠️ 規則檢查載入失敗（可能是網路不穩），還是可以直接送出';
+      });
+      return;
+    }
+    const text = textIn.value;
+    analysis = text.trim() ? TR.analyzeTrips(text) : [];
+    if (pvTrip >= analysis.length) pvTrip = 0;
+    const multi = analysis.length > 1;
+    for (const x of [titleIn, dateIn, daysIn]) x.disabled = multi;
+    batchHint.classList.toggle('hidden', !multi);
+    submit.textContent = multi && isNew ? `✨ 一次建立 ${analysis.length} 趟旅程` : submitLabel;
+    updateCounter();
+    renderStatus();
+    renderPanel();
+  }
+
+  function renderStatus() {
+    status.textContent = '';
+    if (!analysis.length) {
+      status.append(el('span', { class: 'trip-hint', text: '輸入後，這裡會即時逐行檢查：哪幾行程式看不懂、每一行會被排到哪裡。' }));
+      return;
+    }
+    const lines = analysis.flatMap((a) => a.parsed.lines);
+    const warns = lines.filter((l) => l.level === 'warn').length;
+    const items = analysis.reduce((n, a) => n + a.parsed.days.reduce((m, d) => m + d.items.length, 0), 0);
+    const wishes = analysis.reduce((n, a) => n + a.parsed.wishes.length, 0);
+    status.append(el('span', { class: 'trip-stat ok', text: `✓ 看懂 ${lines.length - warns} 行` }));
+    if (warns) {
+      status.append(el('button', {
+        class: 'trip-stat warn', type: 'button', text: `⚠️ ${warns} 行要注意`,
+        onclick: () => { warnCb.checked = true; setTab('lines'); },
+      }));
+    }
+    status.append(el('span', { class: 'trip-stat', text: `${items} 個排好時間的行程・${wishes} 個待排` }));
+    if (analysis.length > 1) status.append(el('span', { class: 'trip-stat', text: `共 ${analysis.length} 趟旅程` }));
+    const long = analysis.findIndex((a) => a.text.trim().length > MAX_TRIP_TEXT);
+    if (long >= 0) status.append(el('span', { class: 'trip-stat warn', text: `第 ${long + 1} 趟超過 ${MAX_TRIP_TEXT} 字` }));
+  }
+
+  function renderPanel() {
+    panelBody.textContent = '';
+    warnWrap.classList.toggle('hidden', tab !== 'lines');
+    if (!analysis.length) return;
+    if (tab === 'lines') renderLines(); else renderPlanPreview();
+  }
+
+  function renderLines() {
+    const LIMIT = 500;
+    const onlyWarn = warnCb.checked;
+    let shown = 0;
+    let cut = false;
+    analysis.forEach((a, i) => {
+      if (cut) return;
+      if (analysis.length > 1) {
+        const last = a.startLine + a.text.split('\n').length - 1;
+        panelBody.append(el('div', { class: 'trip-lines-head', text: `第 ${i + 1} 趟：${a.parsed.meta.title || '（沒寫名稱）'}・第 ${a.startLine}–${last} 行` }));
+      }
+      for (const l of a.parsed.lines) {
+        if (onlyWarn && l.level !== 'warn') continue;
+        if (shown >= LIMIT) { cut = true; break; }
+        shown++;
+        panelBody.append(el('button', {
+          class: `trip-line ${l.level}`, type: 'button', title: '點一下跳到這一行',
+          onclick: () => gotoLine(l.line),
+        },
+        el('span', { class: 'ln', text: String(l.line) }),
+        el('span', { class: 'lk', text: l.level === 'warn' ? '⚠️' : TRIP_LINE_ICON[l.kind] || '•' }),
+        el('span', { class: 'li', text: l.info })));
+      }
+    });
+    if (cut) panelBody.append(el('div', { class: 'trip-hint trip-pad', text: `只顯示前 ${LIMIT} 行` }));
+    if (!shown) panelBody.append(el('div', { class: 'trip-hint trip-pad', text: onlyWarn ? '👍 沒有要注意的行' : '（沒有內容）' }));
+  }
+
+  // 點檢查結果：選取輸入框裡的那一行
+  function gotoLine(n) {
+    const lines = textIn.value.split('\n');
+    let start = 0;
+    for (let i = 0; i < n - 1 && i < lines.length; i++) start += lines[i].length + 1;
+    const end = start + (lines[n - 1] || '').length;
+    textIn.focus({ preventScroll: true });
+    textIn.setSelectionRange(start, end);
+    const lh = parseFloat(getComputedStyle(textIn).lineHeight) || 23;
+    textIn.scrollTop = Math.max(0, (n - 4) * lh);
+    textIn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function renderPlanPreview() {
+    const multi = analysis.length > 1;
+    if (multi) {
+      panelBody.append(el('div', { class: 'trip-daybar trip-pad' }, analysis.map((a, i) => el('button', {
+        class: 'trip-daychip' + (i === pvTrip ? ' active' : ''), type: 'button',
+        text: a.parsed.meta.title || `第 ${i + 1} 趟`,
+        onclick: () => { pvTrip = i; renderPanel(); },
+      }))));
+    }
+    const a = analysis[pvTrip];
+    let p;
+    try {
+      p = TR.planTrip({
+        text: a.text,
+        prefs: prefsIn.value.trim(),
+        startDate: multi ? '' : dateIn.value,
+        days: multi ? 0 : Number(daysIn.value) || 0,
+        title: multi ? '' : isNew ? titleIn.value.trim() : (a.parsed.meta.title ? '' : trip.title),
+        keep: keepCb && keepCb.checked ? TR.keepFromPlan(trip.plan) : null,
+      }).plan;
+    } catch (e) {
+      panelBody.append(el('div', { class: 'trip-hint trip-pad', text: `排程預覽失敗：${e.message}` }));
+      return;
+    }
+    const first = p.days[0].date;
+    const last = p.days[p.days.length - 1].date;
+    panelBody.append(el('div', { class: 'trip-pv-head', text: [p.title, p.destination, first ? `${fmtTripDate(first, false)}–${fmtTripDate(last, false)}` : '', `${p.days.length} 天`].filter(Boolean).join(' · ') }));
+    for (const d of p.days) {
+      panelBody.append(el('div', { class: 'trip-pv-day' },
+        el('div', { class: 'trip-pv-dh', text: `Day ${d.day}${d.date ? ` ${fmtTripDate(d.date)}` : ''}｜${d.title}` }),
+        d.items.length
+          ? el('ul', null, d.items.map((it) => el('li', null,
+            el('span', { class: 'trip-pv-t', text: it.time ? (it.end ? `${it.time}–${it.end}` : it.time) : '—' }),
+            el('span', { text: `${it.must ? '⭐' : ''}${it.locked ? '📌' : ''}${it.title}${it.place ? ` @${it.place}` : ''}` }))))
+          : el('div', { class: 'trip-hint', text: '（這天沒有安排）' }),
+        d.stay ? el('div', { class: 'trip-pv-stay', text: `🛏️ ${d.stay}` }) : null));
+    }
+    if (p.suggestions.length) panelBody.append(el('div', { class: 'trip-hint trip-pad', text: `另外有 ${p.suggestions.length} 則建議與提醒（排不下的地方、要預約的…），建立後就看得到。` }));
+  }
+
+  textIn.addEventListener('input', onText);
+  for (const x of [dateIn, daysIn, prefsIn, titleIn]) x.addEventListener('input', () => { if (tab === 'plan') schedule(); });
+  attachTripFileInput(textIn, uploadBtn, onText, { allowSplit: isNew });
+
+  submit.addEventListener('click', async () => {
+    const text = textIn.value.trim();
+    if (!text) { showErr('請輸入或上傳旅遊資料（可以先按「插入範本」照著改）'); return; }
+    if (!TR) await loadTripRules().catch(() => {});
+    const parts = TR ? TR.splitTrips(text).map((x) => x.text.trim()).filter(Boolean) : [text];
+    if (!parts.length) { showErr('沒有內容'); return; }
+    if (parts.length > 1 && !isNew) { showErr('修改時只能有一趟旅程：請刪掉「下一趟」分隔線（要一次建立好幾趟，請用「新增旅程」）'); return; }
+    if (parts.length > MAX_TRIP_BATCH) { showErr(`一次最多建立 ${MAX_TRIP_BATCH} 趟旅程（現在有 ${parts.length} 趟）`); return; }
+    const tooLong = parts.findIndex((x) => x.length > MAX_TRIP_TEXT);
+    if (tooLong >= 0) {
+      showErr(parts.length > 1 ? `第 ${tooLong + 1} 趟太長了（每趟最多 ${MAX_TRIP_TEXT} 字）` : `文字最長 ${MAX_TRIP_TEXT} 字，請刪減後再試`);
+      return;
+    }
+    const days = daysIn.value ? Number(daysIn.value) : null;
+    if (parts.length === 1 && days !== null && !(Number.isInteger(days) && days >= 1 && days <= 30)) { showErr('天數請填 1–30'); return; }
+    const prefs = prefsIn.value.trim();
+    let body;
+    if (parts.length > 1) {
+      body = { trips: parts.map((t) => ({ text: t, prefs })) };
+    } else {
+      body = { startDate: dateIn.value || null, days, prefs, text: parts[0] };
+      if (isNew) body.title = titleIn.value.trim();
+      if (keepCb) body.keepEdits = keepCb.checked;
+    }
+    err.classList.add('hidden');
+    submit.disabled = true;
+    try { await onSubmit(body, parts.length > 1); } catch (e) { showErr(e.message); }
+    submit.disabled = false;
+  });
+
+  showTripMain(el('div', { class: 'trip-page' },
+    tripHeader(heading, sub),
+    el('div', { class: 'trip-body' },
+      el('div', { class: 'trip-card trip-form' },
+        el('label', { text: '基本資料（都可以留空，也可以寫在下面的文字裡）' }),
+        isNew ? titleIn : null,
+        el('div', { class: 'trip-form-row' }, dateIn, daysIn),
+        prefsIn,
+        batchHint,
+        el('div', { class: 'trip-form-label' },
+          el('label', { text: '行程資料' }),
+          el('div', { class: 'trip-form-btns' }, templateBtn, uploadBtn)),
+        el('p', {
+          class: 'trip-hint',
+          text: isNew
+            ? '一行一件事，依下面的規則寫。可上傳 .txt / .md 文字檔（UTF-8、Big5 都可以），也能直接把檔案拖進來；一次選好幾個檔案，可以各建一趟旅程。'
+            : '一行一件事，依下面的規則寫。也可以上傳或拖進文字檔，接在後面。',
+        }),
+        textIn,
+        el('div', { class: 'trip-form-foot' }, counter),
+        status,
+        check,
+        keepRow,
+        err,
+        submit),
+      tripRulesCard())));
+  $('trip-view').dataset.loading = 'form';
+  updateCounter();
+  runPreview();
+  setTimeout(() => textIn.focus(), 50);
+}
+
+async function openNewTrip() {
+  if (!(await confirmLeaveTripForm())) return;
+  state.currentTrip = null;
+  state.tripDetail = null;
+  setTripHash(null);
+  renderTripList();
+  loadTripRules().catch(() => {});
+  tripForm({
+    heading: '新增旅程',
+    sub: '依規則輸入行程資料，程式自動排好每一天',
+    submitLabel: '✨ 自動排出每日行程',
+    mode: 'new',
+    onSubmit: async (body, batch) => {
+      if (batch) {
+        const data = await api('/api/trips/batch', { method: 'POST', body });
+        tripFormDirty = false;
+        await loadTrips().catch(() => {});
+        toast(`已建立 ${data.trips.length} 趟旅程`);
+        if (state.tab === 'trips' && state.currentTrip === null) showTripDetail(data.trips[0]);
+        return;
+      }
+      const data = await api('/api/trips', { method: 'POST', body });
+      tripFormDirty = false;
+      await loadTrips().catch(() => {});
+      if (state.tab === 'trips' && state.currentTrip === null) showTripDetail(data.trip);
+    },
+  });
+}
+
+// 修改行程文字後重新規劃（可選擇保留在畫面上做的修改）
+function editTripText(trip) {
+  loadTripRules().catch(() => {});
+  tripForm({
+    heading: `修改「${trip.title}」`,
+    sub: '改完按重新規劃',
+    values: { startDate: trip.formStart, days: trip.formDays, prefs: trip.prefs, text: trip.sourceText },
+    submitLabel: '重新規劃',
+    mode: 'edit',
+    trip,
+    onSubmit: async (body) => {
+      const data = await api(`/api/trips/${trip.id}/replan`, { method: 'POST', body });
+      tripFormDirty = false;
+      loadTrips().catch(() => {});
+      if (state.currentTrip === trip.id) showTripDetail(data.trip);
+      toast('已重新規劃');
+    },
+  });
+}
+
+/* ---------- 旅程內容 ---------- */
+
+async function openTrip(id) {
+  state.currentTrip = id;
+  setTripHash(id);
+  renderTripList();
+  const rules = loadTripRules().catch(() => null);
+  try {
+    if (offlineMode) throw Object.assign(new Error('離線中'), { offline: true });
+    const data = await api(`/api/trips/${id}`);
+    await rules;
+    if (state.currentTrip !== id) return;
+    showTripDetail(data.trip);
+  } catch (e) {
+    if (state.currentTrip !== id) return;
+    const cached = e.offline ? offlineTrip(id) : null;
+    if (cached) {
+      await rules;
+      if (state.currentTrip === id) showTripDetail(cached, { fromCache: true });
+      return;
+    }
+    toast(e.offline ? '離線中，這趟旅程沒有存在這台裝置上' : e.message);
+    closeTrip();
+  }
+}
+
+function showTripDetail(trip, opts = {}) {
+  state.currentTrip = trip.id;
+  state.tripDetail = trip;
+  setTripHash(trip.id);
+  renderTripList();
+  const fromCache = !!opts.fromCache || offlineMode;
+  if (!fromCache) cacheTripDetail(trip);
+  if (!TR) {
+    // 規則引擎載入後再畫一次（地圖連結、匯出、幣別要用到）
+    loadTripRules().then(() => {
+      if (state.tripDetail === trip && $('trip-view').dataset.loading !== 'form') showTripDetail(trip, { ...opts, keepScroll: true });
+    }, () => {});
+  }
+  const editable = trip.canEdit && !fromCache; // 改行程內容要連線；行李、記帳、筆記離線也能改
+
+  const plan = trip.plan;
+  const subParts = [];
+  if (plan && plan.destination) subParts.push(plan.destination);
+  if (trip.startDate) subParts.push(tripDateRange(trip));
+  if (plan) subParts.push(`${plan.days.length} 天`);
+
+  const page = el('div', { class: 'trip-page' },
+    tripHeader(trip.title, subParts.join(' · '), [
+      el('button', { class: 'icon-btn', 'aria-label': '更多動作', title: '更多動作', onclick: () => tripActions(trip) }, icon('menu')),
+    ]));
+  const body = el('div', { class: 'trip-body' });
+  page.append(body);
+
+  if (fromCache) {
+    const at = trip._at ? new Date(trip._at) : null;
+    body.append(el('div', {
+      class: 'trip-card trip-notice warn',
+      text: `📴 離線中：顯示${at ? ` ${at.getMonth() + 1}/${at.getDate()} ${tripPad(at.getHours())}:${tripPad(at.getMinutes())} ` : ''}存在這台裝置的資料。行李勾選、記帳、筆記還是可以改，連線後會自動同步。`,
+    }));
+  }
+
+  if (trip.status === 'error' || !plan) {
+    body.append(el('div', { class: 'trip-card trip-notice warn' },
+      el('p', { text: trip.notice || '這趟旅程規劃失敗了。' }),
+      editable ? el('button', { class: 'btn btn-primary btn-small', text: '修改行程文字', onclick: () => editTripText(trip) }) : null));
+    body.append(sourceCard(trip));
+    showTripMain(page, opts);
+    return;
+  }
+
+  const meta = [TRIP_ENGINE_LABEL[trip.engine] || '', trip.createdBy !== state.me.id ? `${nameOf(trip.createdBy)} 分享` : (trip.shared ? '已分享給大家' : '只有你看得到')]
+    .filter(Boolean).join(' · ');
+  if (trip.notice) body.append(el('div', { class: 'trip-card trip-notice', text: `ℹ️ ${trip.notice}` }));
+
+  if (plan.summary) {
+    body.append(el('div', { class: 'trip-card' },
+      el('div', { class: 'trip-card-title', text: '行程總覽' }),
+      el('p', { class: 'trip-summary', text: plan.summary }),
+      el('div', { class: 'trip-meta', text: meta })));
+  }
+
+  // 天數快速跳轉
+  if (plan.days.length > 1) {
+    body.append(el('div', { class: 'trip-daybar' }, plan.days.map((d, i) =>
+      el('button', {
+        class: 'trip-daychip', type: 'button',
+        text: d.date ? `D${d.day} ${fmtTripDate(d.date, false)}` : `Day ${d.day}`,
+        onclick: () => { const n = $(`trip-day-${i}`); if (n) n.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+      }))));
+  }
+
+  plan.days.forEach((d, i) => body.append(dayCard(trip, d, i, editable)));
+
+  if (plan.suggestions.length) {
+    body.append(el('div', { class: 'trip-card' },
+      el('div', { class: 'trip-card-title', text: '💡 建議與提醒' }),
+      el('ul', { class: 'trip-ul' }, plan.suggestions.map((s) => el('li', { text: s })))));
+  }
+
+  body.append(expensesCard(trip, trip.canEdit));
+  const pack = packingCard(trip, trip.canEdit);
+  if (pack) body.append(pack);
+  body.append(notesCard(trip, trip.canEdit));
+  body.append(sourceCard(trip));
+  showTripMain(page, opts);
+}
+
+// Google 地圖連結（直接開網址搜尋，不用 API 金鑰）
+function mapLink(query, cls = 'trip-map') {
+  if (!TR || !query) return null;
+  return el('a', {
+    class: cls, href: TR.mapsSearchUrl(query), target: '_blank', rel: 'noopener noreferrer',
+    title: `在 Google 地圖查看「${query}」`, 'aria-label': `在 Google 地圖查看「${query}」`,
+    onclick: (e) => e.stopPropagation(),
+  }, '🗺️');
+}
+
+function dayCard(trip, d, index, editable) {
+  const card = el('div', { class: 'trip-card trip-day', id: `trip-day-${index}` });
+  const route = TR ? TR.dayRouteUrl(d) : '';
+  card.append(el('div', { class: 'trip-day-head' },
+    el('div', { class: 'trip-day-head-main' },
+      el('div', { class: 'trip-day-label', text: d.date ? `Day ${d.day} · ${fmtTripDate(d.date)}` : `Day ${d.day}` }),
+      el('div', { class: 'trip-day-title' }, d.title,
+        d.titleLocked ? el('span', { class: 'trip-flag', title: '主題是手動改的，重新規劃時會保留', text: ' 📌' }) : null)),
+    route ? el('a', {
+      class: 'trip-route', href: route, target: '_blank', rel: 'noopener noreferrer',
+      title: '用 Google 地圖看這天的路線（依時間順序）',
+    }, '🗺️ 路線') : null,
+    editable ? el('button', {
+      class: 'icon-btn', 'aria-label': '修改當天主題', title: '修改當天主題',
+      onclick: () => editDayTitle(trip, index),
+    }, icon('edit', 16)) : null));
+
+  const timeline = el('div', { class: 'trip-timeline' });
+  if (!d.items.length) timeline.append(el('div', { class: 'trip-empty-day', text: '這天還沒有安排' }));
+  d.items.forEach((it, j) => timeline.append(tripItemRow(trip, index, it, j, editable)));
+  card.append(timeline);
+  if (editable) {
+    card.append(el('button', {
+      class: 'trip-add-item', type: 'button', text: '＋ 新增項目',
+      onclick: () => editTripItem(trip, index, -1),
+    }));
+  }
+  if (d.stay) card.append(el('div', { class: 'trip-stay' }, el('span', { text: `🛏️ 住宿：${d.stay}` }), mapLink(d.stay)));
+  if (d.tips.length) {
+    card.append(el('ul', { class: 'trip-ul trip-tips' }, d.tips.map((t) => el('li', { text: t }))));
+  }
+  return card;
+}
+
+function tripItemRow(trip, dayIndex, it, j, editable) {
+  const chips = [];
+  if (it.hours) chips.push(`🕘 營業 ${it.hours}`);
+  if (it.closed) chips.push(`🚫 ${it.closed}公休`);
+  if (it.move) chips.push(`🚃 ${it.move}`);
+  const node = el('div', { class: 'trip-item' + (editable ? ' editable' : '') + (it.must ? ' must' : '') },
+    el('div', { class: 'trip-time' }, it.time || '', it.end ? el('span', { class: 'trip-time-end', text: `–${it.end}` }) : null),
+    el('div', { class: 'trip-dot', text: TRIP_CAT_EMOJI[it.category] || '📍' }),
+    el('div', { class: 'trip-item-main' },
+      el('div', { class: 'trip-item-title' },
+        it.must ? el('span', { class: 'trip-flag', title: '必去', text: '⭐ ' }) : null,
+        it.title,
+        it.locked ? el('span', { class: 'trip-flag', title: '已固定：重新規劃時會保留', text: ' 📌' }) : null),
+      it.place ? el('div', { class: 'trip-item-place', text: it.place }) : null,
+      chips.length ? el('div', { class: 'trip-chips' }, chips.map((c) => el('span', { class: 'trip-chip', text: c }))) : null,
+      it.note ? el('div', { class: 'trip-item-note', text: it.note }) : null),
+    (TR && mapLink(TR.itemMapQuery(it))) || el('span'));
+  if (editable) node.addEventListener('click', () => editTripItem(trip, dayIndex, j));
+  return node;
+}
+
+/* ---------- 在畫面上修改行程 ---------- */
+
+// 同一個旅程的修改依序送出，避免先送的蓋掉後送的
+let tripSaveChain = Promise.resolve();
+function tripPatch(id, body) {
+  const p = tripSaveChain.then(() => api(`/api/trips/${id}`, { method: 'PATCH', body }));
+  tripSaveChain = p.catch(() => {});
+  return p.then((data) => { cacheTripDetail(data.trip); return data; });
+}
+
+// 在本機複製一份 plan、改完整份送回伺服器
+async function savePlanEdit(trip, mutate) {
+  if (tripsOffline()) { toast('離線中無法修改行程，連線後再試'); return false; }
+  const plan = tripClone(trip.plan);
+  mutate(plan);
+  try {
+    const data = await tripPatch(trip.id, { plan });
+    if (state.currentTrip === trip.id) showTripDetail(data.trip, { keepScroll: true });
+    loadTrips().catch(() => {});
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
+}
+
+// 只改某個欄位（行李、記帳、筆記）：不重畫整頁；離線時先存在這台裝置
+async function saveTripField(trip, field, value) {
+  trip[field] = value;
+  if (offlineMode) { queueTripSave(trip.id, field, value); return { queued: true }; }
+  try {
+    const data = await tripPatch(trip.id, { [field]: value });
+    for (const t of new Set([trip, state.tripDetail])) {
+      if (t && t.id === trip.id) { t[field] = data.trip[field]; t.updatedAt = data.trip.updatedAt; }
+    }
+    return { trip: data.trip };
+  } catch (e) {
+    if (e.offline) { queueTripSave(trip.id, field, value); return { queued: true }; }
+    throw e;
+  }
+}
+
+// 依時間插入（沒寫時間的放最後）
+function insertByTime(items, item) {
+  if (!item.time) { items.push(item); return; }
+  const i = items.findIndex((x) => x.time && x.time > item.time);
+  if (i >= 0) { items.splice(i, 0, item); return; }
+  let last = -1;
+  items.forEach((x, k) => { if (x.time) last = k; });
+  items.splice(last + 1, 0, item);
+}
+
+async function editDayTitle(trip, index) {
+  const d = trip.plan.days[index];
+  const v = await promptModal(`Day ${d.day} 的主題（清空＝交給程式自動取名）`, { value: d.title, maxlength: 80, allowEmpty: true });
+  if (v === null) return;
+  savePlanEdit(trip, (p) => {
+    const day = p.days[index];
+    day.title = v;
+    if (v) day.titleLocked = true; else delete day.titleLocked;
+  });
+}
+
+function editTripItem(trip, dayIndex, itemIndex) {
+  const plan = trip.plan;
+  const isNew = itemIndex < 0;
+  const it = isNew
+    ? { time: '', end: '', title: '', place: '', note: '', category: '景點' }
+    : plan.days[dayIndex].items[itemIndex];
+  const daySel = el('select', { 'aria-label': '哪一天' }, plan.days.map((d, i) =>
+    el('option', { value: String(i), text: `Day ${d.day}${d.date ? ` ${fmtTripDate(d.date)}` : ''}｜${d.title}` })));
+  daySel.value = String(dayIndex);
+  const timeIn = el('input', { type: 'time', 'aria-label': '開始時間' });
+  timeIn.value = /^\d{2}:\d{2}$/.test(it.time || '') ? it.time : '';
+  const endIn = el('input', { type: 'time', 'aria-label': '結束時間' });
+  endIn.value = /^\d{2}:\d{2}$/.test(it.end || '') ? it.end : '';
+  const titleIn = el('input', { placeholder: '要做什麼（例：清水寺參拜）', maxlength: 120 });
+  titleIn.value = it.title;
+  const placeIn = el('input', { placeholder: '地點（可留空；地圖連結會用到）', maxlength: 120 });
+  placeIn.value = it.place || '';
+  const noteIn = el('textarea', { placeholder: '備註：交通方式、訂位、注意事項…', maxlength: 400, rows: 3 });
+  noteIn.value = it.note || '';
+  const catIn = el('select', { 'aria-label': '分類' }, TRIP_CATS.map((c) => el('option', { value: c, text: `${TRIP_CAT_EMOJI[c]} ${c}` })));
+  catIn.value = TRIP_CATS.includes(it.category) ? it.category : '其他';
+  const mustCb = el('input', { type: 'checkbox' });
+  mustCb.checked = !!it.must;
+  const lockCb = el('input', { type: 'checkbox' });
+  lockCb.checked = true;
+  const err = el('div', { class: 'modal-error hidden' });
+  const fail = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+  const fromText = [it.hours ? `營業 ${it.hours}` : '', it.closed ? `${it.closed}公休` : ''].filter(Boolean).join('、');
+
+  const save = () => {
+    const title = titleIn.value.trim();
+    const time = timeIn.value;
+    const end = endIn.value;
+    const to = Number(daySel.value);
+    if (!title) return fail('請填寫要做什麼');
+    if (end && !time) return fail('有結束時間的話，也要填開始時間');
+    if (time && end && end <= time) return fail('結束時間要比開始時間晚');
+    const moving = isNew || to !== dayIndex;
+    if (moving && plan.days[to].items.length >= 40) return fail('這一天的項目太多了（最多 40 項）');
+    const item = { time, end: time && end ? end : '', title, place: placeIn.value.trim(), note: noteIn.value.trim(), category: catIn.value };
+    if (mustCb.checked) item.must = true;
+    if (lockCb.checked) item.locked = true;
+    if (!isNew) {
+      for (const k of ['hours', 'closed', 'src']) if (it[k]) item[k] = it[k];
+      if (it.move && !moving && item.title === it.title && item.place === (it.place || '')) item.move = it.move;
+    }
+    close();
+    savePlanEdit(trip, (p) => {
+      if (!moving && item.time === (it.time || '')) { p.days[dayIndex].items[itemIndex] = item; return; }
+      if (!isNew) p.days[dayIndex].items.splice(itemIndex, 1);
+      insertByTime(p.days[to].items, item);
+    });
+  };
+
+  const remove = async () => {
+    if (!(await confirmModal('刪除項目', `確定刪除「${it.title}」？之後重新規劃也不會再排進來（可以從「更多動作」還原）。`))) return;
+    close();
+    savePlanEdit(trip, (p) => {
+      const [gone] = p.days[dayIndex].items.splice(itemIndex, 1);
+      // 舊版排出來的項目沒有 src：用名稱代替（「午餐」這種通用名稱不算）
+      const src = gone && (gone.src || (TR && !/^(早餐|午餐|中餐|晚餐|宵夜|下午茶|自由活動|休息|午休)$/.test(gone.title) ? TR.normTitle(gone.title) : ''));
+      if (src) p.hidden = [...new Set([...(p.hidden || []), src])];
+    });
+  };
+
+  const close = openModal(el('div', { class: 'modal' },
+    el('div', { class: 'modal-title', text: isNew ? '新增項目' : '修改項目' }),
+    el('div', { class: 'modal-body' },
+      daySel,
+      el('div', { class: 'trip-field-row' },
+        el('label', { class: 'trip-field' }, el('span', { text: '開始時間' }), timeIn),
+        el('label', { class: 'trip-field' }, el('span', { text: '結束（可留空）' }), endIn)),
+      titleIn, placeIn, catIn, noteIn,
+      el('label', { class: 'trip-check-label' }, mustCb, el('span', { text: '⭐ 必去（重新規劃時最優先排入）' })),
+      el('label', { class: 'trip-check-label' }, lockCb, el('span', { text: '📌 固定在這天、這個時間（重新規劃時保留）' })),
+      fromText ? el('p', { text: `${fromText}（來自行程文字）` }) : null,
+      err),
+    el('div', { class: 'modal-actions' },
+      isNew
+        ? el('button', { class: 'btn btn-ghost', text: '取消', onclick: () => close() })
+        : el('button', { class: 'btn btn-ghost btn-danger-text', text: '刪除', onclick: remove }),
+      el('button', { class: 'btn btn-primary', text: '儲存', onclick: save }))));
+  setTimeout(() => titleIn.focus(), 50);
+}
+
+/* ---------- 預算與花費（記帳）---------- */
+
+function tripExpenses(trip) {
+  const e = trip.expenses && typeof trip.expenses === 'object' ? trip.expenses : {};
+  return {
+    items: Array.isArray(e.items) ? e.items : [],
+    rates: e.rates && typeof e.rates === 'object' ? e.rates : {},
+    people: Number.isInteger(e.people) && e.people > 0 ? e.people : 0,
+  };
+}
+
+function tripCurrencies() {
+  return TR ? TR.CURRENCIES : { TWD: { label: '新台幣', symbol: 'NT$', rate: 1 } };
+}
+
+function expenseRate(exp, cur) {
+  const C = tripCurrencies();
+  return Number(exp.rates[cur]) || (C[cur] ? C[cur].rate : 1);
+}
+
+const expDayLabel = (plan, day) => {
+  if (!day) return '行前／不分天';
+  const d = plan.days[day - 1];
+  return `Day ${day}${d && d.date ? ` ${fmtTripDate(d.date)}` : ''}`;
+};
+
+function expensesCard(trip, canEdit) {
+  const card = el('div', { class: 'trip-card trip-exp' });
+  const render = () => {
+    const plan = trip.plan;
+    const exp = tripExpenses(trip);
+    const people = exp.people || plan.people || 1;
+    const twd = (x) => x.amount * expenseRate(exp, x.currency);
+    const total = exp.items.reduce((s, x) => s + twd(x), 0);
+    card.textContent = '';
+    card.append(el('div', { class: 'trip-card-head' },
+      el('div', { class: 'trip-card-title', text: '💰 預算與花費' }),
+      canEdit ? el('button', { class: 'btn btn-primary btn-small', type: 'button', text: '＋ 記一筆', onclick: () => expenseModal(trip, null, render) }) : null));
+    if (plan.budget) card.append(el('p', { class: 'trip-hint', text: `預算：${plan.budget}` }));
+
+    const b = plan.budgetInfo && plan.budgetInfo.amount ? plan.budgetInfo : null;
+    const budget = b ? b.amount * expenseRate(exp, b.currency) * (b.perPerson ? people : 1) : 0;
+    const rows = [['已花費', `NT$${fmtInt(total)}`]];
+    if (people > 1) rows.push([`每人平均（${people} 人）`, `NT$${fmtInt(total / people)}`]);
+    if (budget) rows.push(['預算', `NT$${fmtInt(budget)}`], [total > budget ? '超出預算' : '還剩', `NT$${fmtInt(Math.abs(budget - total))}`]);
+    card.append(el('div', { class: 'trip-exp-sum' }, rows.map(([k, v]) => el('div', null, el('span', { text: k }), el('b', { text: v })))));
+    if (budget) {
+      const fill = el('span');
+      fill.style.width = `${Math.min(100, Math.round((total / budget) * 100))}%`;
+      card.append(el('div', { class: 'trip-bar' + (total > budget ? ' over' : ''), title: `已用 ${Math.round((total / budget) * 100)}%` }, fill));
+    }
+
+    if (!exp.items.length) {
+      card.append(el('p', {
+        class: 'trip-hint',
+        text: canEdit ? '還沒有記帳。按「＋ 記一筆」記下每一筆花費：可以用不同幣別，會換算成台幣、算出每人平均，並和預算比較。' : '還沒有記帳。',
+      }));
+    } else {
+      const byCur = new Map();
+      const byCat = new Map();
+      for (const x of exp.items) {
+        byCur.set(x.currency, (byCur.get(x.currency) || 0) + x.amount);
+        byCat.set(x.cat, (byCat.get(x.cat) || 0) + twd(x));
+      }
+      if (byCur.size > 1 || !byCur.has('TWD')) {
+        card.append(el('p', { class: 'trip-hint', text: `各幣別：${[...byCur].map(([c, a]) => fmtMoney(a, c)).join('、')}（台幣金額依下面的匯率換算，僅供參考）` }));
+      }
+      card.append(el('div', { class: 'trip-chips' }, [...byCat].sort((x, y) => y[1] - x[1])
+        .map(([c, a]) => el('span', { class: 'trip-chip', text: `${EXPENSE_CAT_EMOJI[c] || '🧾'} ${c} NT$${fmtInt(a)}` }))));
+      const byDay = new Map();
+      for (const x of exp.items) {
+        if (!byDay.has(x.day)) byDay.set(x.day, []);
+        byDay.get(x.day).push(x);
+      }
+      for (const day of [...byDay.keys()].sort((x, y) => x - y)) {
+        const list = byDay.get(day).slice().sort((x, y) => (x.at || 0) - (y.at || 0));
+        card.append(el('div', { class: 'trip-exp-day' },
+          el('div', { class: 'trip-exp-dh' },
+            el('span', { text: expDayLabel(plan, day) }),
+            el('span', { text: `NT$${fmtInt(list.reduce((s, x) => s + twd(x), 0))}` })),
+          list.map((x) => el(canEdit ? 'button' : 'div', {
+            class: 'trip-exp-row', type: canEdit ? 'button' : null,
+            onclick: canEdit ? () => expenseModal(trip, x, render) : null,
+          },
+          el('span', { class: 't', text: `${EXPENSE_CAT_EMOJI[x.cat] || '🧾'} ${x.title}` }),
+          el('span', { class: 'a' }, fmtMoney(x.amount, x.currency),
+            x.currency !== 'TWD' ? el('small', { text: `≈ NT$${fmtInt(twd(x))}` }) : null)))));
+      }
+    }
+    if (canEdit) {
+      const used = [...new Set([...exp.items.map((x) => x.currency), plan.currency || 'TWD'])].filter((c) => c !== 'TWD');
+      card.append(el('button', {
+        class: 'trip-linkbtn', type: 'button',
+        text: `⚙️ 人數與匯率（${people} 人${used.length ? `・${used.map((c) => `1 ${c} ≈ ${expenseRate(exp, c)} 台幣`).join('・')}` : ''}）`,
+        onclick: () => expenseSettingsModal(trip, render),
+      }));
+    }
+  };
+  render();
+  return card;
+}
+
+async function saveExpenses(trip, value, rerender) {
+  const prev = trip.expenses;
+  trip.expenses = value;
+  rerender();
+  try {
+    const r = await saveTripField(trip, 'expenses', value);
+    if (r.queued) toast('離線中：先記在這台裝置，連線後會自動同步');
+    rerender();
+  } catch (e) {
+    trip.expenses = prev;
+    rerender();
+    toast(e.message);
+  }
+}
+
+// 看名稱猜分類（新增時才猜，使用者自己選過就不動）
+function guessExpenseCat(title) {
+  if (/車|JR|地鐵|捷運|巴士|公車|計程車|taxi|uber|機票|高鐵|新幹線|電車|船|油錢|加油|停車|租車|ic\s*卡|suica|icoca|pass/i.test(title)) return '交通';
+  if (/飯店|旅館|民宿|住宿|hotel|hostel|airbnb|房/i.test(title)) return '住宿';
+  if (/門票|入場|票|樂園|影城|博物館|美術館|水族館|teamlab|纜車|體驗/i.test(title)) return '門票';
+  if (/買|藥妝|伴手禮|紀念品|outlet|百貨|超市|唐吉|衣服|鞋|包/i.test(title)) return '購物';
+  if (/餐|飯|麵|吃|咖啡|茶|酒|甜點|早餐|午餐|晚餐|宵夜|燒肉|壽司|拉麵|飲料|便利商店|超商/.test(title)) return '餐飲';
+  return '';
+}
+
+function defaultExpenseDay(plan) {
+  const today = todayIso();
+  const i = plan.days.findIndex((d) => d.date === today);
+  return i >= 0 ? i + 1 : 0;
+}
+
+function expenseModal(trip, entry, rerender) {
+  const plan = trip.plan;
+  const exp = tripExpenses(trip);
+  const C = tripCurrencies();
+  const isNew = !entry;
+  const daySel = el('select', { 'aria-label': '哪一天' },
+    el('option', { value: '0', text: '行前／不分天（機票、訂房…）' }),
+    plan.days.map((d) => el('option', { value: String(d.day), text: expDayLabel(plan, d.day) })));
+  if (!isNew && entry.day > plan.days.length) daySel.append(el('option', { value: String(entry.day), text: `Day ${entry.day}` }));
+  daySel.value = String(isNew ? defaultExpenseDay(plan) : entry.day);
+  const titleIn = el('input', { placeholder: '花在什麼（例：一蘭拉麵、JR Pass）', maxlength: 60 });
+  titleIn.value = isNew ? '' : entry.title;
+  const amountIn = el('input', { placeholder: '金額', inputmode: 'decimal', maxlength: 16 });
+  amountIn.value = isNew ? '' : String(entry.amount);
+  const curSel = el('select', { 'aria-label': '幣別' }, Object.entries(C).map(([k, c]) => el('option', { value: k, text: `${c.label}（${k}）` })));
+  curSel.value = isNew ? (localStorage.getItem('cim_exp_cur') || plan.currency || 'TWD') : entry.currency;
+  if (!C[curSel.value]) curSel.value = 'TWD';
+  const catSel = el('select', { 'aria-label': '分類' }, EXPENSE_CATS.map((c) => el('option', { value: c, text: `${EXPENSE_CAT_EMOJI[c]} ${c}` })));
+  catSel.value = isNew ? '餐飲' : (EXPENSE_CATS.includes(entry.cat) ? entry.cat : '其他');
+  let catTouched = !isNew;
+  catSel.addEventListener('change', () => { catTouched = true; });
+  titleIn.addEventListener('input', () => {
+    if (catTouched) return;
+    const g = guessExpenseCat(titleIn.value);
+    if (g) catSel.value = g;
+  });
+  const err = el('div', { class: 'modal-error hidden' });
+  const fail = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+
+  const save = () => {
+    const title = titleIn.value.trim();
+    const amount = Number(amountIn.value.replace(/[,\s，]/g, ''));
+    if (!title) return fail('請填寫花在什麼');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e10) return fail('請填正確的金額');
+    if (isNew && exp.items.length >= MAX_EXPENSES) return fail(`最多記 ${MAX_EXPENSES} 筆`);
+    const item = {
+      id: isNew ? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` : entry.id,
+      day: Number(daySel.value) || 0, title, amount: Math.round(amount * 100) / 100,
+      currency: curSel.value, cat: catSel.value, at: isNew ? Date.now() : entry.at,
+    };
+    localStorage.setItem('cim_exp_cur', item.currency);
+    close();
+    const items = isNew ? [...exp.items, item] : exp.items.map((x) => (x.id === entry.id ? item : x));
+    saveExpenses(trip, { ...exp, items }, rerender);
+  };
+  const remove = async () => {
+    if (!(await confirmModal('刪除這筆花費', `確定刪除「${entry.title}」？`))) return;
+    close();
+    saveExpenses(trip, { ...exp, items: exp.items.filter((x) => x.id !== entry.id) }, rerender);
+  };
+  amountIn.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) save(); });
+
+  const close = openModal(el('div', { class: 'modal' },
+    el('div', { class: 'modal-title', text: isNew ? '記一筆花費' : '修改花費' }),
+    el('div', { class: 'modal-body' },
+      daySel, titleIn,
+      el('div', { class: 'trip-field-row' }, amountIn, curSel),
+      catSel, err),
+    el('div', { class: 'modal-actions' },
+      isNew
+        ? el('button', { class: 'btn btn-ghost', text: '取消', onclick: () => close() })
+        : el('button', { class: 'btn btn-ghost btn-danger-text', text: '刪除', onclick: remove }),
+      el('button', { class: 'btn btn-primary', text: '儲存', onclick: save }))));
+  setTimeout(() => (isNew ? titleIn : amountIn).focus(), 50);
+}
+
+function expenseSettingsModal(trip, rerender) {
+  const plan = trip.plan;
+  const exp = tripExpenses(trip);
+  const C = tripCurrencies();
+  const peopleIn = el('input', { type: 'number', min: 1, max: 99, inputmode: 'numeric', placeholder: `人數（行程寫的是 ${plan.people || 1} 人）` });
+  peopleIn.value = exp.people ? String(exp.people) : '';
+  const curs = [...new Set([plan.currency || 'TWD', ...exp.items.map((x) => x.currency), ...Object.keys(exp.rates)])]
+    .filter((c) => c !== 'TWD' && C[c]);
+  const rateIns = curs.map((c) => {
+    const input = el('input', { inputmode: 'decimal', maxlength: 12, 'aria-label': `${C[c].label}匯率` });
+    input.value = String(expenseRate(exp, c));
+    return [c, input];
+  });
+  const err = el('div', { class: 'modal-error hidden' });
+  const close = openModal(el('div', { class: 'modal' },
+    el('div', { class: 'modal-title', text: '人數與匯率' }),
+    el('div', { class: 'modal-body' },
+      el('p', { text: '人數用來算每人平均（留空＝用行程文字裡的「人數：」）。' }),
+      peopleIn,
+      rateIns.length ? el('p', { text: '匯率：1 單位外幣約等於多少新台幣（預設是參考值，可以改成你換匯的匯率）。' }) : null,
+      rateIns.map(([c, input]) => el('div', { class: 'trip-rate-row' }, el('span', { text: `1 ${C[c].label}（${c}）＝` }), input, el('span', { text: '台幣' }))),
+      err),
+    el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', text: '取消', onclick: () => close() }),
+      el('button', {
+        class: 'btn btn-primary', text: '儲存',
+        onclick: () => {
+          const people = peopleIn.value ? Number(peopleIn.value) : 0;
+          if (!(Number.isInteger(people) && people >= 0 && people <= 99)) { err.textContent = '人數請填 1–99'; err.classList.remove('hidden'); return; }
+          const rates = {};
+          for (const [c, input] of rateIns) {
+            const n = Number(input.value.replace(/[,\s]/g, ''));
+            if (!(Number.isFinite(n) && n > 0 && n < 1e6)) { err.textContent = `${C[c].label}的匯率不正確`; err.classList.remove('hidden'); return; }
+            if (n !== C[c].rate) rates[c] = n;
+          }
+          close();
+          saveExpenses(trip, { ...exp, people, rates }, rerender);
+        },
+      }))));
+}
+
+/* ---------- 行李清單（存在伺服器，每台裝置同步）---------- */
+
+const packLocal = new Map(); // 旅程 id → { trip, value, json, timer }：還沒送出的勾選
+
+function normPacking(v) {
+  const p = v && typeof v === 'object' ? v : {};
+  return {
+    checked: p.checked && typeof p.checked === 'object' ? { ...p.checked } : {},
+    extra: Array.isArray(p.extra) ? [...p.extra] : [],
+  };
+}
+
+async function flushPacking(id) {
+  const st = packLocal.get(id);
+  if (!st) return;
+  clearTimeout(st.timer);
+  const json = st.json;
+  try {
+    const r = await saveTripField(st.trip, 'packing', JSON.parse(json));
+    if (packLocal.get(id) === st && st.json === json) packLocal.delete(id);
+    if (!r.queued) localStorage.removeItem(`cim_trip_pack_${id}`);
+  } catch (e) {
+    if (packLocal.get(id) === st && st.json === json) packLocal.delete(id);
+    toast(e.message);
+  }
+}
+
+function flushAllPacking() {
+  for (const id of [...packLocal.keys()]) flushPacking(id);
+}
+
+function packingCard(trip, canEdit) {
+  const plan = trip.plan;
+  const local = packLocal.get(trip.id);
+  const pk = local ? local.value : normPacking(trip.packing);
+  const changed = () => {
+    trip.packing = pk;
+    const st = packLocal.get(trip.id) || { trip };
+    st.trip = trip;
+    st.value = pk;
+    st.json = JSON.stringify(pk);
+    clearTimeout(st.timer);
+    st.timer = setTimeout(() => flushPacking(trip.id), 700);
+    packLocal.set(trip.id, st);
+  };
+  // 舊版的勾選只存在這台裝置：搬到伺服器，之後每台裝置都看得到
+  if (canEdit && !trip.packing && !local) {
+    try {
+      const old = JSON.parse(localStorage.getItem(`cim_trip_pack_${trip.id}`) || 'null');
+      if (old && typeof old === 'object') {
+        let n = 0;
+        for (const [k, v] of Object.entries(old)) if (v) { pk.checked[k] = true; n++; }
+        if (n) changed(); else localStorage.removeItem(`cim_trip_pack_${trip.id}`);
+      }
+    } catch {}
+  }
+  if (!plan.packing.length && !pk.extra.length && !canEdit) return null;
+
+  const card = el('div', { class: 'trip-card trip-packcard' });
+  const count = el('span', { class: 'trip-counter' });
+  const listOf = () => [...plan.packing, ...pk.extra.filter((x) => !plan.packing.includes(x))];
+  const updateCount = () => {
+    const items = listOf();
+    const done = items.filter((x) => pk.checked[x]).length;
+    count.textContent = items.length ? `已準備 ${done} / ${items.length}` : '';
+  };
+  const render = () => {
+    card.textContent = '';
+    card.append(el('div', { class: 'trip-card-head' }, el('div', { class: 'trip-card-title', text: '🎒 行李清單' }), count));
+    card.append(el('div', { class: 'trip-pack' }, listOf().map((name) => {
+      const cb = el('input', { type: 'checkbox' });
+      cb.checked = !!pk.checked[name];
+      cb.disabled = !canEdit;
+      cb.addEventListener('change', () => {
+        if (cb.checked) pk.checked[name] = true; else delete pk.checked[name];
+        changed();
+        updateCount();
+      });
+      const extra = pk.extra.includes(name) && !plan.packing.includes(name);
+      return el('label', { class: 'trip-pack-item' }, cb, el('span', { text: name }),
+        extra && canEdit ? el('button', {
+          class: 'trip-pack-x', type: 'button', 'aria-label': `移除「${name}」`, title: '移除', text: '×',
+          onclick: (e) => {
+            e.preventDefault();
+            pk.extra = pk.extra.filter((x) => x !== name);
+            delete pk.checked[name];
+            changed();
+            render();
+          },
+        }) : null);
+    })));
+    if (canEdit) {
+      const addIn = el('input', { placeholder: '自己加一項（例：暈車藥）', maxlength: 60, enterkeyhint: 'done' });
+      const add = () => {
+        const v = addIn.value.trim();
+        if (!v) return;
+        if (listOf().includes(v)) { toast('清單裡已經有了'); return; }
+        if (pk.extra.length >= 60) { toast('自己加的物品最多 60 項'); return; }
+        pk.extra.push(v);
+        changed();
+        render();
+        const again = card.querySelector('.trip-pack-add input');
+        if (again) again.focus();
+      };
+      addIn.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); } });
+      card.append(el('div', { class: 'trip-pack-add' }, addIn, el('button', { class: 'btn btn-ghost btn-small', type: 'button', text: '加入', onclick: add })));
+    } else {
+      card.append(el('p', { class: 'trip-hint', text: '只有建立旅程的人可以勾選。' }));
+    }
+    updateCount();
+  };
+  render();
+  return card;
+}
+
+/* ---------- 筆記、原始資料 ---------- */
+
+function notesCard(trip, canEdit) {
+  const ta = el('textarea', {
+    class: 'trip-notes', maxlength: 5000,
+    placeholder: canEdit
+      ? '記下這趟旅程的資訊：航班編號、訂房代號、緊急聯絡電話、旅行心得…'
+      : '（沒有筆記）',
+  });
+  ta.value = trip.notes || '';
+  if (!canEdit) ta.readOnly = true;
+  const status = el('span', { class: 'trip-counter' });
+  const save = el('button', {
+    class: 'btn btn-primary btn-small', type: 'button', text: '儲存筆記',
+    onclick: async () => {
+      try {
+        const r = await saveTripField(trip, 'notes', ta.value);
+        ta.dataset.dirty = '';
+        status.textContent = r.queued ? '已存在這台裝置，連線後同步' : '已儲存 ✓';
+      } catch (e) { toast(e.message); }
+    },
+  });
+  ta.addEventListener('input', () => { status.textContent = '尚未儲存'; ta.dataset.dirty = '1'; });
+  return el('div', { class: 'trip-card' },
+    el('div', { class: 'trip-card-title', text: '📒 我的旅遊筆記' }),
+    ta,
+    trip.notes ? el('div', { class: 'trip-print-only trip-summary', text: trip.notes }) : null,
+    canEdit ? el('div', { class: 'trip-form-foot' }, status, save) : null);
+}
+
+function sourceCard(trip) {
+  return el('details', { class: 'trip-card trip-source' },
+    el('summary', { text: '原始資料' }),
+    trip.prefs ? el('p', { class: 'trip-hint', text: `偏好：${trip.prefs}` }) : null,
+    el('pre', { text: trip.sourceText || '（無）' }));
+}
+
+/* ---------- 更多動作：重新規劃、匯出、分享 ---------- */
+
+async function tripActions(trip) {
+  const off = tripsOffline();
+  const editable = trip.canEdit && !off;
+  const items = [];
+  if (editable) {
+    items.push({ label: '重新命名', value: 'rename' });
+    items.push({ label: '修改行程文字並重新規劃', value: 'edittext' });
+    items.push({ label: '補充資料後重新規劃', value: 'addtext' });
+    const hidden = trip.plan && trip.plan.hidden ? trip.plan.hidden.length : 0;
+    if (hidden) items.push({ label: `還原刪掉的 ${hidden} 個項目（重新規劃）`, value: 'unhide' });
+  }
+  if (trip.plan) {
+    items.push({ label: '匯出／下載／列印…', value: 'export' });
+    if (!off) {
+      items.push({ label: '加入家庭行事曆', value: 'calendar' });
+      items.push({ label: '傳到聊天室', value: 'chat' });
+    }
+  }
+  if (editable) {
+    items.push({ label: trip.shared ? '取消分享（只有自己看得到）' : '分享給所有親友（含筆記）', value: 'share' });
+    items.push({ label: '刪除這趟旅程', value: 'delete', danger: true });
+  }
+  if (!items.length) { toast('離線中只能查看'); return; }
+  const act = await openSheet(items);
+  if (!act) return;
+  try {
+    if (act === 'rename') {
+      const v = await promptModal('旅程名稱', { value: trip.title, maxlength: 60 });
+      if (!v) return;
+      const data = await tripPatch(trip.id, { title: v });
+      showTripDetail(data.trip, { keepScroll: true });
+      loadTrips().catch(() => {});
+    } else if (act === 'edittext') {
+      editTripText(trip);
+    } else if (act === 'addtext') {
+      addTextModal(trip);
+    } else if (act === 'unhide') {
+      if (!(await confirmModal('還原刪掉的項目', '會依目前的行程文字重新規劃一次，刪掉的項目會再排回來（📌 固定的項目照樣保留）。'))) return;
+      const plan = tripClone(trip.plan);
+      plan.hidden = [];
+      await tripPatch(trip.id, { plan });
+      await replanTrip(trip, {});
+    } else if (act === 'export') {
+      exportTrip(trip);
+    } else if (act === 'calendar') {
+      addTripToCalendar(trip);
+    } else if (act === 'chat') {
+      shareTripToChat(trip);
+    } else if (act === 'share') {
+      const data = await tripPatch(trip.id, { shared: !trip.shared });
+      toast(data.trip.shared ? '已分享，所有親友都能在旅遊頁看到' : '已取消分享');
+      showTripDetail(data.trip, { keepScroll: true });
+      loadTrips().catch(() => {});
+    } else if (act === 'delete') {
+      if (!(await confirmModal('刪除旅程', `確定刪除「${trip.title}」？行程、記帳與筆記都會一起刪除。`, true))) return;
+      await api(`/api/trips/${trip.id}`, { method: 'DELETE' });
+      closeTrip();
+      loadTrips().catch(() => {});
+    }
+  } catch (e) { toast(e.message); }
+}
+
+async function replanTrip(trip, body) {
+  try {
+    const data = await api(`/api/trips/${trip.id}/replan`, { method: 'POST', body });
+    if (state.currentTrip === trip.id) showTripDetail(data.trip);
+    toast('已重新規劃');
+  } catch (e) { toast(e.message); }
+  loadTrips().catch(() => {});
+}
+
+function addTextModal(trip) {
+  const ta = el('textarea', { placeholder: '貼上新的資料（新的訂房、朋友推薦的景點…）', rows: 8, maxlength: MAX_TRIP_TEXT });
+  const uploadBtn = el('button', { class: 'btn btn-ghost btn-small', type: 'button' }, icon('upload', 16), ' 上傳文字檔');
+  attachTripFileInput(ta, uploadBtn, () => {});
+  const close = openModal(el('div', { class: 'modal' },
+    el('div', { class: 'modal-title', text: '補充資料' }),
+    el('div', { class: 'modal-body' },
+      el('p', { text: '新資料會接在原始資料後面，依規則重新排一次（📌 固定的項目、刪掉的項目、改過的主題都會保留）。' }),
+      uploadBtn, ta),
+    el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', text: '取消', onclick: () => close() }),
+      el('button', {
+        class: 'btn btn-primary', text: '重新規劃',
+        onclick: () => {
+          const addText = ta.value.trim();
+          if (!addText) return;
+          close();
+          replanTrip(trip, { addText });
+        },
+      }))));
+}
+
+function tripToText(trip) {
+  const p = trip.plan;
+  const out = [`✈️ ${trip.title}`];
+  const sub = [p.destination, tripDateRange(trip)].filter(Boolean).join(' · ');
+  if (sub) out.push(sub);
+  if (p.summary) out.push('', p.summary);
+  for (const d of p.days) {
+    out.push('', `【Day ${d.day}${d.date ? ' ' + fmtTripDate(d.date) : ''}】${d.title}`);
+    for (const it of d.items) {
+      const time = it.time ? `${it.time}${it.end ? `–${it.end}` : ''} ` : '・';
+      out.push(`${time}${TRIP_CAT_EMOJI[it.category] || ''}${it.must ? '⭐' : ''}${it.title}${it.place ? `（${it.place}）` : ''}`);
+      const extra = [it.hours ? `營業 ${it.hours}` : '', it.closed ? `${it.closed}公休` : '', it.move || ''].filter(Boolean).join('；');
+      if (extra) out.push(`    ${extra}`);
+      if (it.note) out.push(`    ${it.note}`);
+    }
+    if (d.stay) out.push(`🛏️ 住宿：${d.stay}`);
+    for (const t of d.tips) out.push(`💡 ${t}`);
+  }
+  if (p.suggestions.length) out.push('', '【建議與提醒】', ...p.suggestions.map((s) => `・${s}`));
+  if (p.packing.length) out.push('', '【行李清單】', p.packing.join('、'));
+  if (p.budget) out.push('', '【預算】', p.budget);
+  return out.join('\n');
+}
+
+async function exportTrip(trip) {
+  if (!TR) await loadTripRules().catch(() => {});
+  const act = await openSheet([
+    { label: '📄 下載文字檔（好讀版）', value: 'txt' },
+    { label: '🧩 下載規則文字（可以再匯入）', value: 'rules' },
+    { label: '📋 複製規則文字', value: 'copy' },
+    { label: '📅 下載行事曆檔 .ics（Google／iPhone 日曆）', value: 'ics' },
+    { label: '🖨️ 列印／另存成 PDF', value: 'print' },
+  ]);
+  if (!act) return;
+  if (act !== 'txt' && act !== 'print' && !TR) { toast('規則引擎載入失敗，請連線後再試'); return; }
+  if (act === 'txt') {
+    let text = tripToText(trip);
+    if (trip.notes) text += `\n\n【我的旅遊筆記】\n${trip.notes}`;
+    downloadFile(tripFileName(trip, '', 'txt'), '﻿' + text, 'text/plain;charset=utf-8');
+  } else if (act === 'rules' || act === 'copy') {
+    const text = TR.planToRuleText(trip.plan, { prefs: trip.prefs });
+    if (act === 'rules') {
+      downloadFile(tripFileName(trip, '（規則）', 'txt'), '﻿' + text, 'text/plain;charset=utf-8');
+      toast('已下載。之後在「新增旅程」上傳這個檔案，就會排出一樣的行程');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已複製規則文字');
+    } catch {
+      const ta = el('textarea', { rows: 12, readonly: 'readonly' });
+      ta.value = text;
+      const close = openModal(el('div', { class: 'modal' },
+        el('div', { class: 'modal-title', text: '規則文字' }),
+        el('div', { class: 'modal-body' }, el('p', { text: '這台裝置不能自動複製，請全選後手動複製。' }), ta),
+        el('div', { class: 'modal-actions' }, el('button', { class: 'btn btn-primary', text: '關閉', onclick: () => close() }))));
+      setTimeout(() => { ta.focus(); ta.select(); }, 50);
+    }
+  } else if (act === 'ics') {
+    if (!trip.plan.days.some((d) => d.date)) { toast('這趟旅程沒有日期，請先寫上出發日期'); return; }
+    downloadFile(tripFileName(trip, '', 'ics'), TR.planToIcs(trip.plan, { uid: `trip-${trip.id}` }), 'text/calendar;charset=utf-8');
+    toast('已下載行事曆檔：用 Google 日曆「匯入」，或在 iPhone 上點開加入行事曆');
+  } else if (act === 'print') {
+    setTimeout(() => window.print(), 50);
+  }
+}
+
+async function shareTripToChat(trip) {
+  if (!state.convs.length) { toast('還沒有聊天室'); return; }
+  const convId = await openSheet(state.convs.slice(0, 12).map((c) => ({ label: convTitle(c), value: c.id })));
+  if (!convId) return;
+  let text = tripToText(trip);
+  if (text.length > 3900) text = text.slice(0, 3880) + '\n…（完整行程請到「旅遊」頁查看）';
+  try {
+    await postMessage(convId, 'text', text);
+    toast('已傳送到聊天室');
+  } catch (e) { toast(e.message); }
+}
+
+async function addTripToCalendar(trip) {
+  const days = trip.plan.days.filter((d) => d.date);
+  if (!days.length) {
+    toast('這趟旅程沒有日期，請先「補充資料」寫上出發日期');
+    return;
+  }
+  if (!(await confirmModal('加入家庭行事曆', `會把 ${days.length} 天的行程各加一筆到家庭行事曆（當天早上 8 點提醒），全家都看得到。`))) return;
+  let ok = 0;
+  for (const d of days) {
+    const [y, m, da] = d.date.split('-').map(Number);
+    const title = [...`✈️ ${trip.title} D${d.day}｜${d.title}`].slice(0, 60).join('');
+    const note = [...d.items.map((it) => it.title).join('、')].slice(0, 200).join('');
+    try {
+      await api('/api/events', {
+        method: 'POST',
+        body: { title, date: d.date, time: null, note, remindAt: new Date(y, m - 1, da, 8, 0).getTime() },
+      });
+      ok++;
+    } catch (e) { toast(e.message); break; }
+  }
+  if (ok) toast(`已加入 ${ok} 筆到行事曆`);
+}
+
+/* ---------- 即時更新 ---------- */
+
+// 畫面上有還沒存的輸入（筆記打到一半、正在輸入）：不要直接重畫
+function tripDetailDirty() {
+  const view = $('trip-view');
+  const a = document.activeElement;
+  const typing = a && view.contains(a) && (/^(TEXTAREA|SELECT)$/.test(a.tagName) || (a.tagName === 'INPUT' && !/^(checkbox|radio|button)$/.test(a.type)));
+  return !!view.querySelector('[data-dirty="1"]') || !!typing;
+}
+
+function showTripStale(trip) {
+  const body = $('trip-view').querySelector('.trip-body');
+  if (!body) return;
+  const old = body.querySelector('.trip-stale');
+  if (old) old.remove();
+  body.prepend(el('div', { class: 'trip-card trip-notice trip-stale' },
+    el('span', { text: '🔄 這趟旅程在別的地方更新了' }),
+    el('button', {
+      class: 'btn btn-primary btn-small', type: 'button', text: '重新載入',
+      onclick: () => { if (state.currentTrip === trip.id) showTripDetail(trip, { keepScroll: true }); },
+    })));
+}
+
+function handleTripsChanged(ev) {
+  if (state.tab !== 'trips') return;
+  loadTrips().catch(() => {});
+  // 正在看的旅程在別台裝置被修改：重新載入（正在編輯表單、輸入到一半時不打斷）
+  if (!ev.id || state.currentTrip !== ev.id || !state.tripDetail || $('trip-view').dataset.loading === 'form') return;
+  const id = ev.id;
+  tripSaveChain.then(() => api(`/api/trips/${id}`)).then((data) => {
+    if (state.currentTrip !== id || !state.tripDetail || $('trip-view').dataset.loading === 'form') return;
+    if (data.trip.updatedAt === state.tripDetail.updatedAt) return;
+    if (tripDetailDirty()) { showTripStale(data.trip); return; }
+    showTripDetail(data.trip, { keepScroll: true });
+  }).catch((e) => {
+    if (!e.offline && state.currentTrip === id) closeTrip();
+  });
+}
+
+function renderTrips() {
+  loadTripRules().catch(() => {});
+  updateOfflinePill();
+  loadTrips().then(() => {
+    const m = location.hash.match(/^#trips\/(\d+)$/);
+    if (m && state.currentTrip !== +m[1]) openTrip(+m[1]);
+  }).catch((e) => toast(e.message));
+}
+
 /* ---------- 離線推播（客戶端） ---------- */
 
 function pushSupported() {
@@ -3683,6 +5559,17 @@ function bindEvents() {
   });
   $('btn-add-event').addEventListener('click', addEventModal);
 
+  // 旅遊行程
+  $('btn-new-trip').addEventListener('click', openNewTrip);
+  $('btn-new-trip-big').addEventListener('click', openNewTrip);
+  window.addEventListener('hashchange', () => {
+    if (!state.me) return;
+    const m = location.hash.match(/^#trips(?:\/(\d+))?$/);
+    if (!m) return;
+    if (state.tab !== 'trips') switchTab('trips');
+    else if (m[1] && state.currentTrip !== +m[1]) openTrip(+m[1]);
+  });
+
   // 語音訊息
   $('btn-mic').addEventListener('click', startRec);
   $('btn-rec-cancel').addEventListener('click', cancelRec);
@@ -3713,6 +5600,23 @@ function bindEvents() {
   window.addEventListener('focus', () => {
     if (state.currentConv) sendReadIfNeeded(state.currentConv);
   });
+
+  // 旅遊：沒網路也能看存下來的旅程；恢復連線後送出離線時的修改
+  window.addEventListener('online', () => {
+    updateOfflinePill();
+    if (offlineMode) retryOnline(); else flushTripQueue();
+    if (state.tab === 'trips') renderTripList();
+  });
+  window.addEventListener('offline', () => {
+    updateOfflinePill();
+    if (state.tab === 'trips') renderTripList();
+  });
+  $('offline-pill').addEventListener('click', () => {
+    if (offlineMode) retryOnline(); else flushTripQueue();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAllPacking();
+  });
 }
 
 async function boot() {
@@ -3724,14 +5628,16 @@ async function boot() {
   }
   if (state.token) {
     try {
-      const data = await api('/api/me');
+      const data = await api('/api/me', { timeout: 10000 });
       state.me = data.user;
       state.appInfo = await api('/api/app-info').catch(() => null);
       await enterApp();
       return;
     } catch (err) {
       if (state.token) {
-        // 網路問題（非 401）：稍後重試
+        // 連不上伺服器：有存下來的旅程就先進離線模式（只能看旅程）
+        if (err.offline && enterOfflineMode()) return;
+        // 其他網路問題（非 401）：稍後重試
         toast(err.message);
       }
     }
