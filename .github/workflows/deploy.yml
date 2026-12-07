@@ -29,6 +29,9 @@ jobs:
       - name: 安裝 wrangler
         run: npm ci
 
+      - name: 檢查旅遊規則（測試沒過就不部署）
+        run: npm test
+
       - name: 部署
         run: npx wrangler deploy
         env:

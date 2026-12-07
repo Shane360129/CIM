@@ -3,7 +3,9 @@
 // 家庭／親友規模（數十人）用單一實例最簡單也最一致：所有資料與連線都在同一處，
 // 不需要 D1、不需要設定任何密鑰，`wrangler deploy` 完即可使用。
 
-import { planTrip, parseTripText, normalizePlan, MAX_TRIP_TEXT } from './trips.js';
+import {
+  planTrip, parseTripText, normalizePlan, keepFromPlan, MAX_TRIP_TEXT, MAX_BATCH, CURRENCIES,
+} from '../public/trip-rules.js';
 
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 60; // 60 天未使用即需重新登入
 const UNSEND_WINDOW = 1000 * 60 * 60 * 24; // 送出後 24 小時內可收回
@@ -15,6 +17,8 @@ const MAX_AUDIO = 900000; // 語音 data URL 上限（約 60 秒 opus）
 const MAX_REACTION = 16;
 const PUSH_THROTTLE = 60000; // 每人離線推播最小間隔
 const MAX_TRIP_NOTES = 5000;
+const MAX_EXPENSES = 500;
+const EXPENSE_CATS = ['餐飲', '交通', '住宿', '門票', '購物', '其他'];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -126,6 +130,8 @@ CREATE TABLE IF NOT EXISTS trips (
   form_days INTEGER,
   plan TEXT,
   notes TEXT NOT NULL DEFAULT '',
+  expenses TEXT,
+  packing_state TEXT,
   shared INTEGER NOT NULL DEFAULT 0,
   created_by INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
@@ -234,6 +240,11 @@ export class ChatServer {
         this.sql.exec(SCHEMA_V2);
         this.setSetting('schema_version', '2');
       }
+      // 旅程表後來加的欄位：舊資料庫補上（CREATE TABLE IF NOT EXISTS 不會改到已存在的表）
+      const tripCols = this.sql.exec(`SELECT * FROM trips LIMIT 0`).columnNames;
+      for (const [col, type] of [['form_start', 'TEXT'], ['form_days', 'INTEGER'], ['expenses', 'TEXT'], ['packing_state', 'TEXT']]) {
+        if (!tripCols.includes(col)) this.sql.exec(`ALTER TABLE trips ADD COLUMN ${col} ${type}`);
+      }
     });
     // 心跳不喚醒 DO：客戶端送 "ping"，執行環境自動回 "pong"
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -309,6 +320,7 @@ export class ChatServer {
       if (method === 'GET') return this.listTrips(me);
       if (method === 'POST') return this.createTrip(request, me);
     }
+    if (pathname === '/api/trips/batch' && method === 'POST') return this.createTripsBatch(request, me);
     if ((m = pathname.match(/^\/api\/trips\/(\d+)$/))) {
       if (method === 'GET') return this.getTrip(me, +m[1]);
       if (method === 'PATCH') return this.updateTrip(request, me, +m[1]);
@@ -1287,12 +1299,12 @@ export class ChatServer {
   }
 
   pubTrip(row, me) {
-    let plan = null;
-    try { plan = row.plan ? JSON.parse(row.plan) : null; } catch {}
+    const parse = (v) => { try { return v ? JSON.parse(v) : null; } catch { return null; } };
     return {
       ...this.pubTripSummary(row),
       engine: row.engine, notice: row.notice,
-      sourceText: row.source_text, prefs: row.prefs, notes: row.notes, plan,
+      sourceText: row.source_text, prefs: row.prefs, notes: row.notes, plan: parse(row.plan),
+      expenses: parse(row.expenses), packing: parse(row.packing_state),
       formStart: row.form_start, formDays: row.form_days,
       canEdit: row.created_by === me.id,
     };
@@ -1346,13 +1358,10 @@ export class ChatServer {
     return { plan, engine, notice, start: dates[0] || null, end: dates[dates.length - 1] || null };
   }
 
-  async createTrip(request, me) {
-    const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
-    const input = this.readTripInput(body);
-    if (!input.text) throw new HttpError(400, '請貼上或上傳旅遊資料');
+  insertTrip(input, me) {
     const r = this.computeTrip(input);
     const now = Date.now();
-    const row = this.sql
+    return this.sql
       .exec(
         `INSERT INTO trips (title, destination, start_date, end_date, status, engine, notice, source_text, prefs,
            form_start, form_days, plan, created_by, created_at, updated_at)
@@ -1360,8 +1369,36 @@ export class ChatServer {
         r.plan.title, r.plan.destination, r.start, r.end, r.engine, r.notice || null, input.text, input.prefs,
         input.startDate || null, input.days || null, JSON.stringify(r.plan), me.id, now, now)
       .one();
+  }
+
+  async createTrip(request, me) {
+    const body = await this.readJson(request, MAX_TRIP_TEXT * 4 + 10000);
+    const input = this.readTripInput(body);
+    if (!input.text) throw new HttpError(400, '請貼上或上傳旅遊資料');
+    const row = this.insertTrip(input, me);
     this.tripsChanged(row);
     return json({ trip: this.pubTrip(row, me) });
+  }
+
+  // 一次建立多趟（「==== 下一趟 ====」隔開的文字，或一次選了好幾個檔案）
+  async createTripsBatch(request, me) {
+    const body = await this.readJson(request, (MAX_TRIP_TEXT * 4 + 2000) * MAX_BATCH);
+    const list = Array.isArray(body.trips) ? body.trips : [];
+    if (!list.length) throw new HttpError(400, '沒有要建立的旅程');
+    if (list.length > MAX_BATCH) throw new HttpError(400, `一次最多建立 ${MAX_BATCH} 趟旅程`);
+    // 先全部檢查過，有一趟不行就整批不建立
+    const inputs = list.map((t, i) => {
+      try {
+        const input = this.readTripInput(t && typeof t === 'object' ? t : {});
+        if (!input.text) throw new HttpError(400, '內容是空的');
+        return input;
+      } catch (e) {
+        throw new HttpError(400, `第 ${i + 1} 趟：${e.message}`);
+      }
+    });
+    const rows = inputs.map((input) => this.insertTrip(input, me));
+    this.sendToUsers([me.id], { type: 'trips-changed' });
+    return json({ trips: rows.map((r) => this.pubTrip(r, me)) });
   }
 
   // 重新規劃：可以整份換掉文字（text）、補充一段（addText），也可以改出發日／天數／偏好
@@ -1379,6 +1416,10 @@ export class ChatServer {
     if (!input.text) throw new HttpError(400, '旅遊資料不能是空的');
     // 文字裡有寫「旅程：…」就用新名稱，否則保留目前的名稱（可能是手動改過的）
     if (!parseTripText(input.text).meta.title) input.title = row.title;
+    // 預設保留在畫面上做的修改：📌 固定的項目、刪掉的項目、改過的當天主題
+    if (body.keepEdits !== false && row.plan) {
+      try { input.keep = keepFromPlan(JSON.parse(row.plan)); } catch {}
+    }
     const r = this.computeTrip(input);
     const updated = this.sql
       .exec(
@@ -1397,6 +1438,9 @@ export class ChatServer {
     const row = this.tripFor(me, id, { edit: true });
     const body = await this.readJson(request, 300000);
     let { title, notes, shared, plan, start_date: startDate, end_date: endDate, destination } = row;
+    let { expenses, packing_state: packing } = row;
+    if (body.expenses !== undefined) expenses = body.expenses === null ? null : JSON.stringify(this.readExpenses(body.expenses));
+    if (body.packing !== undefined) packing = body.packing === null ? null : JSON.stringify(this.readPacking(body.packing));
     if (body.title !== undefined) {
       title = String(body.title).trim();
       if (!title || [...title].length > 60) throw new HttpError(400, '旅程名稱需為 1–60 個字');
@@ -1421,13 +1465,61 @@ export class ChatServer {
     const updated = this.sql
       .exec(
         `UPDATE trips SET title = ?, notes = ?, shared = ?, plan = ?, destination = ?,
-           start_date = ?, end_date = ?, updated_at = ? WHERE id = ? RETURNING *`,
-        title, notes, shared, plan, destination, startDate, endDate, Date.now(), id)
+           start_date = ?, end_date = ?, expenses = ?, packing_state = ?, updated_at = ? WHERE id = ? RETURNING *`,
+        title, notes, shared, plan, destination, startDate, endDate, expenses, packing, Date.now(), id)
       .one();
     // 取消分享時也要通知其他人把它從清單拿掉
     if (wasShared && !shared) this.broadcastAll({ type: 'trips-changed', id });
     else this.tripsChanged(updated);
     return json({ trip: this.pubTrip(updated, me) });
+  }
+
+  // 記帳：{ items: [{ id, day, title, amount, currency, cat, at }], rates: { JPY: 0.21 }, people }
+  readExpenses(v) {
+    if (!v || typeof v !== 'object') throw new HttpError(400, '花費資料格式不正確');
+    const items = Array.isArray(v.items) ? v.items : [];
+    if (items.length > MAX_EXPENSES) throw new HttpError(400, `花費最多記 ${MAX_EXPENSES} 筆`);
+    // people：0 = 沿用行程文字裡的「人數：」
+    const out = { items: [], rates: {}, people: 0 };
+    for (const it of items) {
+      if (!it || typeof it !== 'object') continue;
+      const amount = Number(it.amount);
+      const title = String(it.title || '').trim();
+      if (!title || [...title].length > 60) throw new HttpError(400, '花費項目名稱需為 1–60 個字');
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1e10) throw new HttpError(400, `「${title}」的金額不正確`);
+      const day = Number(it.day) || 0;
+      out.items.push({
+        id: String(it.id || '').replace(/[^\w-]/g, '').slice(0, 24) || Math.random().toString(36).slice(2, 10),
+        day: Number.isInteger(day) && day >= 0 && day <= 30 ? day : 0,
+        title,
+        amount: Math.round(amount * 100) / 100,
+        currency: CURRENCIES[it.currency] ? it.currency : 'TWD',
+        cat: EXPENSE_CATS.includes(it.cat) ? it.cat : '其他',
+        at: Number.isFinite(Number(it.at)) ? Number(it.at) : Date.now(),
+      });
+    }
+    if (v.rates && typeof v.rates === 'object') {
+      for (const [k, r] of Object.entries(v.rates)) {
+        const n = Number(r);
+        if (CURRENCIES[k] && k !== 'TWD' && Number.isFinite(n) && n > 0 && n < 1e6) out.rates[k] = n;
+      }
+    }
+    const people = Number(v.people);
+    if (Number.isInteger(people) && people >= 0 && people <= 99) out.people = people;
+    return out;
+  }
+
+  // 行李清單勾選：{ checked: { 物品: true }, extra: [自己加的物品] }
+  readPacking(v) {
+    if (!v || typeof v !== 'object') throw new HttpError(400, '行李清單格式不正確');
+    const name = (x) => String(x || '').trim().slice(0, 60);
+    const extra = (Array.isArray(v.extra) ? v.extra : []).map(name).filter(Boolean);
+    if (extra.length > 60) throw new HttpError(400, '自己加的物品最多 60 項');
+    const checked = {};
+    const keys = Object.keys(v.checked && typeof v.checked === 'object' ? v.checked : {});
+    if (keys.length > 200) throw new HttpError(400, '勾選的物品太多');
+    for (const k of keys) if (v.checked[k] && name(k)) checked[name(k)] = true;
+    return { checked, extra: [...new Set(extra)] };
   }
 
   deleteTrip(me, id) {
