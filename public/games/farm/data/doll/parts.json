@@ -1,0 +1,1061 @@
+{
+ "note": "由 tools/lpc/build-characters.mjs 從 tools/lpc/characters.json 產生，不要手改。顏色存的是 LPC 色票的代表色（lpcColors 對回色票名稱）；legacy 是舊零件名稱對到新零件",
+ "eyes": [
+  {
+   "id": "brown",
+   "name": "褐色"
+  },
+  {
+   "id": "gray",
+   "name": "灰色"
+  },
+  {
+   "id": "blue",
+   "name": "藍色"
+  },
+  {
+   "id": "green",
+   "name": "綠色"
+  },
+  {
+   "id": "purple",
+   "name": "紫色"
+  },
+  {
+   "id": "orange",
+   "name": "橘色"
+  },
+  {
+   "id": "yellow",
+   "name": "金色"
+  },
+  {
+   "id": "red",
+   "name": "紅色"
+  }
+ ],
+ "brows": [
+  {
+   "id": "thin",
+   "name": "細眉"
+  },
+  {
+   "id": "thick",
+   "name": "粗眉"
+  }
+ ],
+ "mouths": [
+  {
+   "id": "normal",
+   "name": "平常"
+  },
+  {
+   "id": "happy",
+   "name": "開心"
+  },
+  {
+   "id": "blush",
+   "name": "臉紅"
+  }
+ ],
+ "hair": [
+  {
+   "id": "bangsshort",
+   "name": "短瀏海"
+  },
+  {
+   "id": "plain",
+   "name": "清爽短髮"
+  },
+  {
+   "id": "parted",
+   "name": "旁分短髮"
+  },
+  {
+   "id": "swoop",
+   "name": "斜瀏海"
+  },
+  {
+   "id": "messy1",
+   "name": "凌亂短髮"
+  },
+  {
+   "id": "bedhead",
+   "name": "睡亂頭"
+  },
+  {
+   "id": "cowlick",
+   "name": "呆毛短髮"
+  },
+  {
+   "id": "spiked",
+   "name": "刺刺頭"
+  },
+  {
+   "id": "buzzcut",
+   "name": "平頭"
+  },
+  {
+   "id": "curly_short",
+   "name": "短捲髮"
+  },
+  {
+   "id": "pixie",
+   "name": "精靈短髮"
+  },
+  {
+   "id": "mop",
+   "name": "蘑菇頭"
+  },
+  {
+   "id": "page",
+   "name": "西瓜皮"
+  },
+  {
+   "id": "idol",
+   "name": "偶像頭"
+  },
+  {
+   "id": "unkempt",
+   "name": "亂翹髮"
+  },
+  {
+   "id": "balding",
+   "name": "微禿"
+  },
+  {
+   "id": "bob",
+   "name": "鮑伯頭"
+  },
+  {
+   "id": "bob_side_part",
+   "name": "旁分鮑伯"
+  },
+  {
+   "id": "lob",
+   "name": "及肩直髮"
+  },
+  {
+   "id": "long",
+   "name": "長髮"
+  },
+  {
+   "id": "long_straight",
+   "name": "長直髮"
+  },
+  {
+   "id": "long_messy",
+   "name": "長亂髮"
+  },
+  {
+   "id": "curly_long",
+   "name": "長捲髮"
+  },
+  {
+   "id": "wavy",
+   "name": "大波浪"
+  },
+  {
+   "id": "xlong",
+   "name": "及腰長髮"
+  },
+  {
+   "id": "ponytail",
+   "name": "馬尾"
+  },
+  {
+   "id": "high_ponytail",
+   "name": "高馬尾"
+  },
+  {
+   "id": "long_tied",
+   "name": "低馬尾"
+  },
+  {
+   "id": "pigtails",
+   "name": "雙馬尾"
+  },
+  {
+   "id": "bunches",
+   "name": "雙束髮"
+  },
+  {
+   "id": "braid",
+   "name": "麻花辮"
+  },
+  {
+   "id": "bangs_bun",
+   "name": "丸子頭"
+  },
+  {
+   "id": "half_up",
+   "name": "半紮髮"
+  },
+  {
+   "id": "afro",
+   "name": "爆炸頭"
+  }
+ ],
+ "top": [
+  {
+   "id": "tshirt",
+   "name": "T 恤"
+  },
+  {
+   "id": "tshirt_vneck",
+   "name": "V 領 T 恤"
+  },
+  {
+   "id": "polo",
+   "name": "POLO 衫"
+  },
+  {
+   "id": "cardigan_short",
+   "name": "短袖外套"
+  },
+  {
+   "id": "longsleeve",
+   "name": "長袖上衣"
+  },
+  {
+   "id": "shirt",
+   "name": "長袖襯衫"
+  },
+  {
+   "id": "cardigan",
+   "name": "開襟毛衣"
+  },
+  {
+   "id": "polo_long",
+   "name": "長袖 POLO"
+  },
+  {
+   "id": "sleeveless",
+   "name": "背心"
+  },
+  {
+   "id": "overalls",
+   "name": "吊帶褲"
+  },
+  {
+   "id": "apron",
+   "name": "圍裙"
+  },
+  {
+   "id": "suspenders",
+   "name": "吊帶襯衫"
+  },
+  {
+   "id": "dress",
+   "name": "洋裝",
+   "else": "longsleeve"
+  },
+  {
+   "id": "kimono",
+   "name": "浴衣",
+   "else": "cardigan"
+  }
+ ],
+ "bottom": [
+  {
+   "id": "pants",
+   "name": "長褲"
+  },
+  {
+   "id": "pants2",
+   "name": "寬長褲"
+  },
+  {
+   "id": "cuffed",
+   "name": "反摺褲"
+  },
+  {
+   "id": "formal",
+   "name": "西裝褲"
+  },
+  {
+   "id": "pantaloons",
+   "name": "燈籠褲"
+  },
+  {
+   "id": "shorts",
+   "name": "短褲"
+  },
+  {
+   "id": "shorts_short",
+   "name": "熱褲"
+  },
+  {
+   "id": "skirt",
+   "name": "裙子"
+  },
+  {
+   "id": "leggings",
+   "name": "內搭褲"
+  }
+ ],
+ "shoes": [
+  {
+   "id": "shoes",
+   "name": "布鞋"
+  },
+  {
+   "id": "shoes2",
+   "name": "皮鞋"
+  },
+  {
+   "id": "boots",
+   "name": "靴子"
+  },
+  {
+   "id": "boots_fold",
+   "name": "反摺靴"
+  },
+  {
+   "id": "sandals",
+   "name": "涼鞋"
+  },
+  {
+   "id": "slippers",
+   "name": "拖鞋"
+  },
+  {
+   "id": "barefoot",
+   "name": "光腳"
+  }
+ ],
+ "hat": [
+  {
+   "id": "none",
+   "name": "不戴"
+  },
+  {
+   "id": "bandana",
+   "name": "頭巾"
+  },
+  {
+   "id": "bandana2",
+   "name": "滾邊頭巾"
+  },
+  {
+   "id": "kerchief",
+   "name": "三角頭巾"
+  },
+  {
+   "id": "headband",
+   "name": "髮帶"
+  },
+  {
+   "id": "headband_tied",
+   "name": "綁帶頭巾"
+  },
+  {
+   "id": "hairtie",
+   "name": "髮圈"
+  },
+  {
+   "id": "hood",
+   "name": "兜帽"
+  },
+  {
+   "id": "cap",
+   "name": "羽毛帽"
+  },
+  {
+   "id": "bonnie",
+   "name": "小圓帽"
+  },
+  {
+   "id": "bowler",
+   "name": "圓頂帽"
+  },
+  {
+   "id": "tophat",
+   "name": "高禮帽"
+  },
+  {
+   "id": "christmas",
+   "name": "聖誕帽"
+  },
+  {
+   "id": "wizard",
+   "name": "魔法帽"
+  }
+ ],
+ "acc": [
+  {
+   "id": "none",
+   "name": "沒有"
+  },
+  {
+   "id": "glasses",
+   "name": "眼鏡"
+  },
+  {
+   "id": "glasses_round",
+   "name": "圓框眼鏡"
+  },
+  {
+   "id": "glasses_halfmoon",
+   "name": "老花眼鏡"
+  },
+  {
+   "id": "sunglasses",
+   "name": "太陽眼鏡"
+  },
+  {
+   "id": "scarf",
+   "name": "圍巾"
+  },
+  {
+   "id": "beard",
+   "name": "鬍子"
+  },
+  {
+   "id": "mustache",
+   "name": "八字鬍"
+  }
+ ],
+ "colors": {
+  "skin": [
+   "#e4a47c",
+   "#ea9f54",
+   "#ae6b3f",
+   "#936849",
+   "#7f4c31",
+   "#76513a",
+   "#442725"
+  ],
+  "hair": [
+   "#31313e",
+   "#0d384d",
+   "#5f1f04",
+   "#b6550e",
+   "#ae682a",
+   "#faa301",
+   "#f68764",
+   "#c7341b",
+   "#fccf56",
+   "#eddc7e",
+   "#eddf95",
+   "#aaaaaa",
+   "#d8dcdc",
+   "#e976c4",
+   "#fabbc6",
+   "#a966dd",
+   "#0074cb",
+   "#3c49ad",
+   "#007c00"
+  ],
+  "cloth": [
+   "#e5e6c7",
+   "#797580",
+   "#b3afa1",
+   "#4a5057",
+   "#2a3034",
+   "#744b30",
+   "#75502d",
+   "#996b4a",
+   "#b7996a",
+   "#f3c03f",
+   "#ef7e19",
+   "#ab1e1e",
+   "#832121",
+   "#8a3d28",
+   "#c36072",
+   "#a966dd",
+   "#621e78",
+   "#466ac9",
+   "#3c49ad",
+   "#c6eefd",
+   "#0098b2",
+   "#557e85",
+   "#2f8136",
+   "#134507"
+  ]
+ },
+ "lpcColors": {
+  "skin": {
+   "#e4a47c": "light",
+   "#ea9f54": "amber",
+   "#ae6b3f": "olive",
+   "#936849": "taupe",
+   "#7f4c31": "bronze",
+   "#76513a": "brown",
+   "#442725": "black"
+  },
+  "hair": {
+   "#31313e": "black",
+   "#0d384d": "raven",
+   "#5f1f04": "dark_brown",
+   "#b6550e": "chestnut",
+   "#ae682a": "light_brown",
+   "#faa301": "ginger",
+   "#f68764": "carrot",
+   "#c7341b": "redhead",
+   "#fccf56": "blonde",
+   "#eddc7e": "sandy",
+   "#eddf95": "platinum",
+   "#aaaaaa": "gray",
+   "#d8dcdc": "white",
+   "#e976c4": "pink",
+   "#fabbc6": "rose",
+   "#a966dd": "purple",
+   "#0074cb": "blue",
+   "#3c49ad": "navy",
+   "#007c00": "green"
+  },
+  "cloth": {
+   "#e5e6c7": "white",
+   "#797580": "gray",
+   "#b3afa1": "slate",
+   "#4a5057": "charcoal",
+   "#2a3034": "black",
+   "#744b30": "brown",
+   "#75502d": "leather",
+   "#996b4a": "walnut",
+   "#b7996a": "tan",
+   "#f3c03f": "yellow",
+   "#ef7e19": "orange",
+   "#ab1e1e": "red",
+   "#832121": "maroon",
+   "#8a3d28": "rose",
+   "#c36072": "pink",
+   "#a966dd": "lavender",
+   "#621e78": "purple",
+   "#466ac9": "blue",
+   "#3c49ad": "navy",
+   "#c6eefd": "sky",
+   "#0098b2": "teal",
+   "#557e85": "bluegray",
+   "#2f8136": "green",
+   "#134507": "forest"
+  }
+ },
+ "genders": {
+  "boy": {
+   "body": "male",
+   "head": "male"
+  },
+  "girl": {
+   "body": "female",
+   "head": "female"
+  }
+ },
+ "presets": {
+  "boy": {
+   "gender": "boy",
+   "skin": "#e4a47c",
+   "eyes": "brown",
+   "brows": "thick",
+   "mouths": "normal",
+   "hair": "bangsshort",
+   "hairColor": "#5f1f04",
+   "top": "tshirt",
+   "topColor": "#466ac9",
+   "bottom": "shorts",
+   "bottomColor": "#3c49ad",
+   "shoes": "shoes",
+   "shoesColor": "#744b30",
+   "hat": "none",
+   "hatColor": "#ab1e1e",
+   "acc": "none"
+  },
+  "girl": {
+   "gender": "girl",
+   "skin": "#e4a47c",
+   "eyes": "brown",
+   "brows": "thin",
+   "mouths": "normal",
+   "hair": "pigtails",
+   "hairColor": "#b6550e",
+   "top": "tshirt_vneck",
+   "topColor": "#8a3d28",
+   "bottom": "skirt",
+   "bottomColor": "#3c49ad",
+   "shoes": "shoes2",
+   "shoesColor": "#744b30",
+   "hat": "none",
+   "hatColor": "#f3c03f",
+   "acc": "none"
+  }
+ },
+ "legacy": {
+  "note": "舊的手繪紙娃娃零件 → 新的 LPC 零件（舊角色、舊居民資料自動換過來用）",
+  "eyes": {
+   "round": "brown",
+   "soft": "brown",
+   "sharp": "brown",
+   "smile": "brown",
+   "lash": "brown",
+   "cool": "brown"
+  },
+  "brows": {
+   "plain": "thin",
+   "worry": "thin"
+  },
+  "mouths": {
+   "smile": "normal",
+   "open": "normal",
+   "pout": "normal",
+   "o": "normal"
+  },
+  "hair": {
+   "short": "plain",
+   "spiky": "spiked",
+   "curly": "curly_short",
+   "twin": "pigtails",
+   "h01a": "parted",
+   "h01b": "buzzcut",
+   "h02a": "bangsshort",
+   "h02b": "swoop",
+   "h03a": "unkempt",
+   "h03b": "long_tied",
+   "h04a": "spiked",
+   "h04b": "buzzcut",
+   "h05a": "high_ponytail",
+   "h05b": "wavy",
+   "h06a": "bangs_bun",
+   "h06b": "bunches",
+   "h07a": "braid",
+   "h07b": "page",
+   "h08a": "curly_short",
+   "h08b": "long_tied",
+   "h09a": "half_up",
+   "h09b": "mop",
+   "h10a": "messy1",
+   "h10b": "lob",
+   "h11a": "braid",
+   "h11b": "curly_short",
+   "h12a": "idol",
+   "h12b": "bob"
+  },
+  "top": {
+   "tee": "tshirt",
+   "stripe": "tshirt_vneck",
+   "hoodie": "longsleeve",
+   "sweater": "longsleeve",
+   "t13a": "tshirt",
+   "t13b": "sleeveless",
+   "t13c": "polo",
+   "t14a": "polo",
+   "t14b": "longsleeve",
+   "t14c": "sleeveless",
+   "t15a": "longsleeve",
+   "t15b": "cardigan",
+   "t15c": "cardigan",
+   "t16a": "cardigan",
+   "t16b": "cardigan",
+   "t16c": "longsleeve",
+   "t17a": "cardigan",
+   "t17b": "cardigan",
+   "t17c": "suspenders",
+   "t18a": "dress",
+   "t18b": "dress",
+   "t18c": "apron",
+   "t19a": "kimono",
+   "t19b": "longsleeve",
+   "t19c": "apron",
+   "t20a": "overalls",
+   "t20b": "dress",
+   "t20c": "kimono",
+   "t21a": "tshirt",
+   "t21b": "tshirt",
+   "t21c": "longsleeve",
+   "t22a": "shirt",
+   "t22b": "longsleeve",
+   "t22c": "longsleeve",
+   "t23a": "tshirt_vneck",
+   "t23b": "tshirt",
+   "t23c": "sleeveless",
+   "t24a": "cardigan"
+  },
+  "bottom": {
+   "jeans": "pants2",
+   "longskirt": "skirt",
+   "work": "cuffed",
+   "b25a": "cuffed",
+   "b25b": "pants",
+   "b25c": "pantaloons",
+   "b26a": "shorts",
+   "b26b": "pants2",
+   "b26c": "skirt",
+   "b27a": "skirt",
+   "b27b": "shorts",
+   "b27c": "pants",
+   "b28a": "pants2",
+   "b28b": "shorts",
+   "b28c": "skirt",
+   "b29a": "skirt",
+   "b29b": "pants2",
+   "b29c": "shorts",
+   "b30a": "leggings",
+   "b30b": "shorts",
+   "b30c": "skirt",
+   "b31a": "skirt"
+  },
+  "shoes": {
+   "sneaker": "shoes",
+   "boot": "boots",
+   "rain": "boots",
+   "sandal": "sandals",
+   "leather": "shoes2",
+   "k32a": "shoes",
+   "k32b": "slippers",
+   "k32c": "sandals",
+   "k32d": "boots_fold",
+   "k32e": "shoes2",
+   "k33a": "sandals",
+   "k33b": "boots",
+   "k33c": "boots_fold",
+   "k33d": "slippers",
+   "k33e": "boots"
+  },
+  "hat": {
+   "straw": "bowler",
+   "beanie": "bonnie",
+   "c34a": "bonnie",
+   "c34b": "bowler",
+   "c34c": "bowler",
+   "c35a": "bandana",
+   "c35b": "headband",
+   "c35c": "hairtie",
+   "c36a": "headband",
+   "c36b": "kerchief",
+   "c36c": "cap",
+   "c37a": "hood",
+   "c37b": "christmas",
+   "c37c": "headband",
+   "c38a": "hood",
+   "c38b": "hood",
+   "c38c": "hood",
+   "c39a": "hood",
+   "c39b": "christmas",
+   "c39c": "bandana2",
+   "c40a": "wizard",
+   "c40b": "headband",
+   "c40c": "bowler",
+   "c41a": "cap",
+   "c41b": "headband",
+   "c41c": "hairtie",
+   "c42a": "hairtie",
+   "c42b": "hood",
+   "c42c": "tophat"
+  },
+  "acc": {
+   "a43a": "glasses_round",
+   "a43b": "glasses",
+   "a43c": "sunglasses",
+   "a44a": "scarf",
+   "a49a": "scarf"
+  }
+ },
+ "bodies": [
+  {
+   "id": "male",
+   "name": "男生"
+  },
+  {
+   "id": "female",
+   "name": "女生"
+  },
+  {
+   "id": "teen",
+   "name": "少年"
+  }
+ ],
+ "heads": [
+  {
+   "id": "male",
+   "name": "男生"
+  },
+  {
+   "id": "female",
+   "name": "女生"
+  },
+  {
+   "id": "male_small",
+   "name": "娃娃臉（男）"
+  },
+  {
+   "id": "female_small",
+   "name": "娃娃臉（女）"
+  },
+  {
+   "id": "male_plump",
+   "name": "圓臉"
+  },
+  {
+   "id": "male_gaunt",
+   "name": "瘦臉"
+  },
+  {
+   "id": "male_elderly",
+   "name": "爺爺"
+  },
+  {
+   "id": "female_elderly",
+   "name": "奶奶"
+  }
+ ],
+ "gallery": [
+  {
+   "name": "農家男孩",
+   "look": {
+    "gender": "boy",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "normal",
+    "hair": "bangsshort",
+    "hairColor": "#5f1f04",
+    "top": "tshirt",
+    "topColor": "#466ac9",
+    "bottom": "shorts",
+    "bottomColor": "#3c49ad",
+    "shoes": "shoes",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "農家女孩",
+   "look": {
+    "gender": "girl",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thin",
+    "mouths": "normal",
+    "hair": "pigtails",
+    "hairColor": "#b6550e",
+    "top": "tshirt_vneck",
+    "topColor": "#8a3d28",
+    "bottom": "skirt",
+    "bottomColor": "#3c49ad",
+    "shoes": "shoes2",
+    "shoesColor": "#75502d",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "吊帶褲農夫",
+   "look": {
+    "gender": "boy",
+    "skin": "#ae6b3f",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "normal",
+    "hair": "messy1",
+    "hairColor": "#31313e",
+    "top": "overalls",
+    "topColor": "#466ac9",
+    "bottom": "pants2",
+    "bottomColor": "#4a5057",
+    "shoes": "boots",
+    "shoesColor": "#744b30",
+    "hat": "bandana",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "小帽子農夫",
+   "look": {
+    "gender": "girl",
+    "skin": "#e4a47c",
+    "eyes": "green",
+    "brows": "thin",
+    "mouths": "happy",
+    "hair": "long",
+    "hairColor": "#fccf56",
+    "top": "overalls",
+    "topColor": "#b7996a",
+    "bottom": "pants",
+    "bottomColor": "#996b4a",
+    "shoes": "boots",
+    "shoesColor": "#744b30",
+    "hat": "bowler",
+    "hatColor": "#f3c03f",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "麻花辮少女",
+   "look": {
+    "gender": "girl",
+    "body": "teen",
+    "head": "female_small",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thin",
+    "mouths": "blush",
+    "hair": "braid",
+    "hairColor": "#faa301",
+    "top": "longsleeve",
+    "topColor": "#2f8136",
+    "bottom": "skirt",
+    "bottomColor": "#b7996a",
+    "shoes": "shoes",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "釣魚少年",
+   "look": {
+    "gender": "boy",
+    "body": "teen",
+    "head": "male_small",
+    "skin": "#ea9f54",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "happy",
+    "hair": "spiked",
+    "hairColor": "#f68764",
+    "top": "tshirt",
+    "topColor": "#0098b2",
+    "bottom": "shorts",
+    "bottomColor": "#797580",
+    "shoes": "sandals",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "文青",
+   "look": {
+    "gender": "boy",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "normal",
+    "hair": "parted",
+    "hairColor": "#b6550e",
+    "top": "cardigan",
+    "topColor": "#134507",
+    "bottom": "pants2",
+    "bottomColor": "#996b4a",
+    "shoes": "shoes2",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "glasses_round"
+   }
+  },
+  {
+   "name": "咖啡店店員",
+   "look": {
+    "gender": "girl",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thin",
+    "mouths": "normal",
+    "hair": "bob",
+    "hairColor": "#31313e",
+    "top": "apron",
+    "topColor": "#832121",
+    "bottom": "skirt",
+    "bottomColor": "#4a5057",
+    "shoes": "shoes2",
+    "shoesColor": "#2a3034",
+    "hat": "hairtie",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "冒險家",
+   "look": {
+    "gender": "boy",
+    "skin": "#7f4c31",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "normal",
+    "hair": "unkempt",
+    "hairColor": "#ae682a",
+    "top": "longsleeve",
+    "topColor": "#744b30",
+    "bottom": "pants",
+    "bottomColor": "#4a5057",
+    "shoes": "boots",
+    "shoesColor": "#2a3034",
+    "hat": "hood",
+    "hatColor": "#134507",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "小鎮姊姊",
+   "look": {
+    "gender": "girl",
+    "skin": "#e4a47c",
+    "eyes": "purple",
+    "brows": "thin",
+    "mouths": "normal",
+    "hair": "long_straight",
+    "hairColor": "#0d384d",
+    "top": "dress",
+    "topColor": "#a966dd",
+    "bottom": "skirt",
+    "bottomColor": "#621e78",
+    "shoes": "shoes2",
+    "shoesColor": "#2a3034",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "none"
+   }
+  },
+  {
+   "name": "老爺爺",
+   "look": {
+    "gender": "boy",
+    "head": "male_elderly",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thick",
+    "mouths": "happy",
+    "hair": "balding",
+    "hairColor": "#d8dcdc",
+    "top": "cardigan",
+    "topColor": "#797580",
+    "bottom": "formal",
+    "bottomColor": "#4a5057",
+    "shoes": "shoes2",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "mustache"
+   }
+  },
+  {
+   "name": "老奶奶",
+   "look": {
+    "gender": "girl",
+    "head": "female_elderly",
+    "skin": "#e4a47c",
+    "eyes": "brown",
+    "brows": "thin",
+    "mouths": "happy",
+    "hair": "bangs_bun",
+    "hairColor": "#d8dcdc",
+    "top": "cardigan",
+    "topColor": "#8a3d28",
+    "bottom": "skirt",
+    "bottomColor": "#621e78",
+    "shoes": "slippers",
+    "shoesColor": "#744b30",
+    "hat": "none",
+    "hatColor": "#ab1e1e",
+    "acc": "glasses_halfmoon"
+   }
+  }
+ ]
+}
