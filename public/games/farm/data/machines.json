@@ -1,0 +1,461 @@
+{
+ "jam": {
+  "name": "果醬機",
+  "in": [
+   "fruit"
+  ],
+  "minutes": 480,
+  "out": "{src}果醬",
+  "mult": 2,
+  "add": 40,
+  "art": "machine/jam",
+  "good": "good/jam",
+  "craft": {
+   "wood": 20,
+   "stone": 10
+  }
+ },
+ "pickle": {
+  "name": "醃漬桶",
+  "in": [
+   "veg"
+  ],
+  "minutes": 600,
+  "out": "醃{src}",
+  "mult": 2,
+  "add": 30,
+  "art": "machine/pickle",
+  "good": "good/pickle",
+  "craft": {
+   "wood": 15,
+   "fiber": 10
+  }
+ },
+ "keg": {
+  "name": "釀造桶",
+  "in": [
+   "fruit",
+   "veg"
+  ],
+  "minutes": 1200,
+  "out": "{src}汁",
+  "mult": 2.4,
+  "add": 20,
+  "art": "machine/keg",
+  "good": "good/juice",
+  "craft": {
+   "wood": 25,
+   "sap": 3
+  }
+ },
+ "dryer": {
+  "name": "乾燥架",
+  "in": [
+   "forage",
+   "fish"
+  ],
+  "minutes": 900,
+  "out": "{src}乾",
+  "mult": 1.8,
+  "add": 25,
+  "art": "machine/dryer",
+  "good": "good/dried",
+  "craft": {
+   "wood": 12,
+   "branch": 6
+  }
+ },
+ "smoker": {
+  "name": "熏製爐",
+  "in": [
+   "fish"
+  ],
+  "minutes": 360,
+  "out": "煙燻{src}",
+  "mult": 2,
+  "add": 35,
+  "art": "machine/smoker",
+  "good": "good/smoked",
+  "craft": {
+   "wood": 15,
+   "stone": 15
+  }
+ },
+ "oil": {
+  "name": "榨油機",
+  "in": [
+   "flower"
+  ],
+  "minutes": 480,
+  "out": "{src}油",
+  "mult": 2.2,
+  "add": 30,
+  "art": "machine/oil",
+  "good": "good/oil",
+  "craft": {
+   "wood": 15,
+   "stone": 10
+  }
+ },
+ "mayo": {
+  "name": "美乃滋機",
+  "in": [
+   "egg"
+  ],
+  "minutes": 180,
+  "out": "{src}美乃滋",
+  "mult": 2,
+  "add": 50,
+  "art": "machine/mayo",
+  "good": "good/mayo",
+  "craft": {
+   "wood": 15,
+   "stone": 15
+  }
+ },
+ "cheese": {
+  "name": "起司機",
+  "in": [
+   "milk"
+  ],
+  "minutes": 300,
+  "out": "{src}起司",
+  "mult": 2,
+  "add": 60,
+  "art": "machine/cheese",
+  "good": "good/cheese",
+  "craft": {
+   "wood": 15,
+   "stone": 20
+  }
+ },
+ "seed_maker": {
+  "name": "種子機",
+  "in": [
+   "@crop"
+  ],
+  "minutes": 120,
+  "seeds": 2,
+  "art": "machine/seed_maker",
+  "craft": {
+   "wood": 10,
+   "stone": 10,
+   "fiber": 5
+  }
+ },
+ "hive": {
+  "name": "蜂箱",
+  "in": [],
+  "minutes": 2400,
+  "gives": "honey",
+  "art": "machine/hive",
+  "craft": {
+   "wood": 20,
+   "sap": 2
+  }
+ },
+ "furnace": {
+  "name": "熔爐",
+  "in": [
+   "ore"
+  ],
+  "minutes": 180,
+  "map": {
+   "copper_ore": "copper_bar",
+   "iron_ore": "iron_bar",
+   "gold_ore": "gold_bar"
+  },
+  "art": "machine/furnace",
+  "craft": {
+   "stone": 25
+  }
+ },
+ "tree_apple": {
+  "name": "蘋果樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "apple",
+  "art": "ftree/apple",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn"
+  ]
+ },
+ "tree_peach": {
+  "name": "桃子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "peach",
+  "art": "ftree/peach",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer"
+  ]
+ },
+ "tree_cherry": {
+  "name": "櫻桃樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "cherry",
+  "art": "ftree/cherry",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "spring"
+  ]
+ },
+ "tree_pear": {
+  "name": "梨子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "pear",
+  "art": "ftree/pear",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer",
+   "autumn"
+  ]
+ },
+ "tree_plum": {
+  "name": "李子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "plum",
+  "art": "ftree/plum",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "spring",
+   "summer"
+  ]
+ },
+ "tree_persimmon": {
+  "name": "柿子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "persimmon",
+  "art": "ftree/persimmon",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn"
+  ]
+ },
+ "tree_orange": {
+  "name": "橘子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "orange",
+  "art": "ftree/orange",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "winter"
+  ]
+ },
+ "tree_lemon": {
+  "name": "檸檬樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "lemon",
+  "art": "ftree/lemon",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "winter",
+   "spring"
+  ]
+ },
+ "tree_pomelo": {
+  "name": "柚子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "pomelo",
+  "art": "ftree/pomelo",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn"
+  ]
+ },
+ "tree_mango": {
+  "name": "芒果樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "mango",
+  "art": "ftree/mango",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer"
+  ]
+ },
+ "tree_banana": {
+  "name": "香蕉樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "banana",
+  "art": "ftree/banana",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer",
+   "autumn"
+  ]
+ },
+ "tree_coconut": {
+  "name": "椰子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "coconut",
+  "art": "ftree/coconut",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer"
+  ]
+ },
+ "tree_lychee": {
+  "name": "荔枝樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "lychee",
+  "art": "ftree/lychee",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer"
+  ]
+ },
+ "tree_longan": {
+  "name": "龍眼樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "longan",
+  "art": "ftree/longan",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer",
+   "autumn"
+  ]
+ },
+ "tree_guava": {
+  "name": "芭樂樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "guava",
+  "art": "ftree/guava",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn",
+   "winter"
+  ]
+ },
+ "tree_loquat": {
+  "name": "枇杷樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "loquat",
+  "art": "ftree/loquat",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "spring"
+  ]
+ },
+ "tree_fig": {
+  "name": "無花果樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "fig",
+  "art": "ftree/fig",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "summer",
+   "autumn"
+  ]
+ },
+ "tree_pomegranate": {
+  "name": "石榴樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "pomegranate",
+  "art": "ftree/pomegranate",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn"
+  ]
+ },
+ "tree_chestnut": {
+  "name": "栗子樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "chestnut",
+  "art": "ftree/chestnut",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn"
+  ]
+ },
+ "tree_olive": {
+  "name": "橄欖樹",
+  "in": [],
+  "minutes": 3600,
+  "grow": 9600,
+  "gives": "olive",
+  "art": "ftree/olive",
+  "tree": true,
+  "w": 1.9,
+  "h": 2.5,
+  "seasons": [
+   "autumn",
+   "winter"
+  ]
+ }
+}
