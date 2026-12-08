@@ -7,6 +7,7 @@ const SHELL = 'cim-shell-v1';
 const SHELL_FILES = [
   '/', '/app.js', '/style.css', '/trip-rules.js', '/icon.svg', '/doc.svg', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/apple-touch-icon.png',
+  '/fonts/huninn.css', '/fonts/noto-sans-tc.css', // 預設字型的 CSS（字型分片用到才下載，下載過的也會存起來）
 ];
 
 self.addEventListener('install', (e) => {

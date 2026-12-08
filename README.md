@@ -29,15 +29,18 @@
 
 ## 字型來源與授權
 
-字型只在選用時才下載，選擇器裡的預覽只抓幾十個字的子集。
+字型全部自架在 `public/fonts/`，網站不連 Google、不用 CDN（訪客的 IP 不會給第三方，擋 Google 的網路也照常顯示）。
+字型只在選用時才下載；選擇器裡的預覽只會抓預覽文字所在的那幾片。
 
 | 字型 | 來源 | 授權 |
 |------|------|------|
-| 粉圓（Huninn）、芫荽（Iansui）、霞鶩文楷 TC、霞鶩漫黑（LXGW Marker Gothic）、思源黑體／宋體 TC、Klee One、Yomogi、Hachi Maru Pop、Yuji Syuku | Google Fonts（按需載入） | SIL OFL 1.1 |
+| 粉圓（Huninn）、芫荽（Iansui）、霞鶩文楷 TC、霞鶩漫黑（LXGW Marker Gothic）、思源黑體／宋體 TC、Klee One、Yomogi、Hachi Maru Pop、Yuji Syuku | `public/fonts/<名稱>/`，用 `node scripts/fetch-fonts.mjs` 從 Google Fonts 下載（照 Google 原本的分片，每個約 100–230 片） | SIL OFL 1.1（見 `public/fonts/LICENSE-<名稱>.txt`） |
 | 辰宇落雁體 | `public/fonts/chenyuluoyan/`，取自 npm `@fontpkg/chenyuluoyan`，以 fontTools 依 Google Fonts 的繁中分片切成 100 個 woff2 | SIL OFL 1.1（見 `public/fonts/LICENSE-chenyuluoyan.txt`） |
 | 清松手寫體 1 | `public/fonts/jason-handwriting/`，取自 npm `@fontpkg/qing-song-shou-xie-ti-1`，同上切成 99 個 woff2 | SIL OFL 1.1（見 `public/fonts/LICENSE-jason-handwriting.txt`） |
 
 自架字型的 CSS 以 `unicode-range` 標示每片涵蓋的字，瀏覽器只會抓畫面上真的出現過的字所在的切片（一般聊天約十片、幾百 KB）。
+要更新 Google Fonts 那幾套字型：`node scripts/fetch-fonts.mjs`（或只抓某幾套：`node scripts/fetch-fonts.mjs huninn noto-sans-tc`）；
+公司網路會檢查加密連線的話，加上 `--use-system-ca` 讓 Node 用系統的憑證：`node --use-system-ca scripts/fetch-fonts.mjs`。
 
 ## 📖 完整手冊
 

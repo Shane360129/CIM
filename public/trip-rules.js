@@ -682,6 +682,7 @@ export function parseTripText(text, opts = {}) {
       if (it.time && current) {
         // 清單裡寫了時間：當成那一天的行程
         list = null;
+        it.__n = n;
         current.items.push(it);
         itemLog(n, it, `${dayLabel(current)} 行程`, [{ level: 'info', text: '有寫時間，排進這一天（不放進清單）' }, ...dupNote(it, n, false)]);
         return;
@@ -693,6 +694,7 @@ export function parseTripText(text, opts = {}) {
     } else if (current) {
       const it = parseItemLine(line, '');
       if (!it.title) { log(n, 'skip', it.warnings[0] || '看不懂這一行（沒有內容）', 'warn'); return; }
+      it.__n = n;
       current.items.push(it);
       itemLog(n, it, `${dayLabel(current)} 行程`, dupNote(it, n, false));
     } else {
@@ -778,6 +780,18 @@ export function parseTripText(text, opts = {}) {
     return true;
   }
 
+  // 同一天寫了確切時間的項目時間重疊：在後面那一行提醒
+  for (const day of days) {
+    for (const [x, y] of timeClashes(day.items)) {
+      if (!lines || !y.__n) continue;
+      const entry = [...lines].reverse().find((l) => l.line === y.__n);
+      if (!entry) continue;
+      entry.info += `｜和第 ${x.__n} 行「${x.title}」（${clockLabel(x)}）時間重疊，請確認`;
+      entry.level = 'warn';
+    }
+    for (const it of day.items) delete it.__n;
+  }
+
   // 清單裡的項目如果已經寫在某一天（名稱不完全一樣也算，例：「秀林寺」和「秀林寺參拜…」），就不再排一次
   const kept = [];
   for (const w of wishes) {
@@ -797,6 +811,27 @@ export function parseTripText(text, opts = {}) {
 
   return { meta, days, wishes: kept, stays, areas, moves, lines };
 }
+
+// 寫了確切時間的項目兩兩比對，回傳時間重疊的 [前, 後]：
+//   兩個都是時段（09:00-11:00）→ 有交集就算；只有時間點的（07:30 起飛）→ 落在別人的時段裡面才算（剛好在頭尾不算）；
+//   兩個都只有時間點 → 不算（例：起飛、抵達）
+export function timeClashes(items) {
+  const list = items.filter((it) => it && it.time);
+  const out = [];
+  for (let a = 0; a < list.length; a++) {
+    for (let b = a + 1; b < list.length; b++) {
+      const s1 = toMin(list[a].time); const e1 = list[a].end ? toMin(list[a].end) : null;
+      const s2 = toMin(list[b].time); const e2 = list[b].end ? toMin(list[b].end) : null;
+      let clash = false;
+      if (e1 !== null && e2 !== null) clash = s1 < e2 && s2 < e1;
+      else if (e1 !== null) clash = s2 > s1 && s2 < e1;
+      else if (e2 !== null) clash = s1 > s2 && s1 < e2;
+      if (clash) out.push([list[a], list[b]]);
+    }
+  }
+  return out;
+}
+const clockLabel = (it) => (it.end ? `${it.time}-${it.end}` : it.time);
 
 // 清單項目 w 是不是已經寫在某一天：名稱（用「、」拆開的每一段；開頭的地名也試著拿掉）
 // 出現在那天某個項目的名稱或備註裡，或那個項目的名稱整個出現在這一段裡。回傳 { day, item } 或 null。
@@ -1475,6 +1510,7 @@ export function planTrip(input = {}) {
     });
 
     // 當天提醒規則
+    for (const [x, y] of timeClashes(d.items)) tips.push(`「${x.title}」（${clockLabel(x)}）和「${y.title}」（${clockLabel(y)}）時間重疊，請確認。`);
     const late = flexAll.filter((it) => it.__late);
     const lateMust = late.filter((it) => it.must);
     if (lateMust.length) tips.push(`⭐ 必去的「${lateMust.map((x) => x.title).join('、')}」這天可能來不及，建議把同一天其他行程移到別天。`);

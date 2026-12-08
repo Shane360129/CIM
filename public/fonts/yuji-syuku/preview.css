@@ -1,0 +1,8 @@
+@font-face {
+  font-family: 'Yuji Syuku 預覽';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/yuji-syuku/preview-0.woff2) format('woff2');
+  unicode-range: U+20, U+31-33, U+41, U+4b, U+4f-50, U+59, U+61, U+65, U+67, U+69-6a, U+6c-6d, U+6f, U+75, U+4e38, U+4ec0, U+5098, U+516b, U+5403, U+5594, U+5713, U+5b57, U+5b87, U+5b8b, U+5beb, U+5e36, U+5f97, U+624b, U+665a, U+66f8, U+677e, U+6977, U+6bdb, U+6e05, U+6f2b, U+786c, U+7b46, U+7c89, U+7cfb, U+7d71, U+82ab, U+837d, U+843d, U+8a18, U+8a2d, U+8fb0, U+96a8, U+96c1, U+971e, U+9810, U+9910, U+9ad4, U+9da9, U+9ebc, U+9ed1, U+ff08-ff09, U+ff0b, U+ff1f;
+}

@@ -1636,17 +1636,16 @@ function newGroupModal() {
       }))));
 }
 
-// 聊天室選單裡的功能區：吃什麼、牧場、待辦、行事曆（私訊與群組都有）
+// 聊天室選單最上面的功能格子：吃什麼、牧場、小遊戲、旅遊、待辦、行事曆（私訊與群組都有）。
+// 做成 3 欄的圖示格子，一打開選單就全部看得到、不用往下捲；說明放在滑鼠提示和讀螢幕的標籤裡。
 function chatFeatureItems(conv, close) {
   const item = (emoji, label, sub, onclick) => el('button', {
-    class: 'set-item feature-item', onclick: () => { close(); onclick(); },
+    class: 'feature-item feature-tile', type: 'button', title: sub, 'aria-label': `${label}：${sub}`,
+    onclick: () => { close(); onclick(); },
   },
     el('span', { class: 'feature-emoji', text: emoji }),
-    el('span', { class: 'grow' },
-      el('span', { class: 'feature-label', text: label }),
-      el('span', { class: 'feature-sub', text: sub })));
-  return [
-    el('div', { class: 'list-section', text: '聊天室功能' }),
+    el('span', { class: 'feature-label', text: label }));
+  return el('div', { class: 'feature-grid' },
     item('🍽️', '今天吃什麼', '隨機抽一個類別，省得想破頭', () => foodPickModal(conv)),
     // 一對一聊天是兩個人的「晴耕谷」（開在聊天區上面的面板）；群組和記事本是家族牧場（開在另一個視窗）
     conv.type === 'dm' && !isMemo(conv)
@@ -1655,8 +1654,7 @@ function chatFeatureItems(conv, close) {
     item('🎮', '小遊戲', '圈圈叉叉、五子棋、2048、數獨…開在另一個頁面，大家一起玩', () => openGames(conv)),
     item('✈️', '旅遊行程', '一起排行程、記帳、整理行李，聊天室成員都能編輯', () => openChatTrips(conv)),
     item('✅', '待辦清單', '要做的、要買的，成員都看得到', () => openToolsModal('shopping')),
-    item('📅', '行事曆', '生日、聚餐、提醒，到時通知大家', () => openToolsModal('calendar', conv)),
-  ];
+    item('📅', '行事曆', '生日、聚餐、提醒，到時通知大家', () => openToolsModal('calendar', conv)));
 }
 
 // 牧場開在另一個視窗：電腦上可以一邊聊天一邊玩；手機上開新分頁
@@ -1732,6 +1730,7 @@ function chatInfoModal() {
     const close = openModal(el('div', { class: 'modal' },
       el('div', { class: 'modal-title', text: convTitle(conv) }),
       el('div', { class: 'modal-body' },
+        chatFeatureItems(conv, () => close()),
         partner && partner.id !== state.me.id ? el('button', {
           class: 'set-item', onclick: () => { close(); showProfile(partner); },
         }, el('span', { class: 'grow', text: '查看對方資料' })) : null,
@@ -1740,8 +1739,7 @@ function chatInfoModal() {
         }, el('span', { class: 'grow', text: conv.pinnedChat ? '取消置頂' : '置頂聊天室' })),
         el('button', {
           class: 'set-item', onclick: () => { close(); wallpaperModal(conv); },
-        }, el('span', { class: 'grow', text: '聊天室背景' })),
-        chatFeatureItems(conv, () => close())),
+        }, el('span', { class: 'grow', text: '聊天室背景' }))),
       el('div', { class: 'modal-actions' },
         el('button', { class: 'btn btn-ghost', text: '關閉', onclick: () => close() }))));
     return;
@@ -1774,6 +1772,7 @@ function chatInfoModal() {
   const close = openModal(el('div', { class: 'modal' },
     el('div', { class: 'modal-title', text: conv.name || '群組' }),
     el('div', { class: 'modal-body' },
+      chatFeatureItems(conv, () => close()),
       el('div', { class: 'group-avatar-row' }, avatarWrap,
         el('div', { class: 'set-note', text: '點照片可更換群組頭像' })),
       el('button', {
@@ -1798,7 +1797,6 @@ function chatInfoModal() {
       el('button', {
         class: 'set-item', onclick: () => { close(); pollCreateModal(conv); },
       }, el('span', { class: 'grow', text: '發起投票' })),
-      chatFeatureItems(conv, () => close()),
       el('div', { class: 'list-section', text: `成員 ${conv.members.length}` }),
       el('div', { class: 'member-list' }, memberRows)),
     el('div', { class: 'modal-actions' },
@@ -2349,14 +2347,29 @@ const SKINS = [
 ];
 
 /* ---------- 字型（設定 → 外觀 → 字型） ----------
- * 只套用在本機（localStorage）。字型檔按需下載：
- *  - Google Fonts 字型：選擇器打開時只下載「預覽會用到的那幾十個字」的子集（text= 參數），
- *    真正選用時才載入完整字型
- *  - 自架字型（public/fonts/）：已切成上百個 woff2 小檔，CSS 以 unicode-range 標示，
+ * 只套用在本機（localStorage）。字型全部自架在 public/fonts/（不連 Google、不用 CDN）：
+ *  - 每個字型切成上百個 woff2 小檔，CSS 以 unicode-range 標示，
  *    瀏覽器只抓畫面上真的用到的那幾片，第一次看到的字才下載
+ *  - Google Fonts 的字型用 scripts/fetch-fonts.mjs 下載（照 Google 原本的分片）
  *  - 系統字體完全不需下載
  * 日系手寫字缺少的繁體字（你、說、嗎…）會自動改用芫荽顯示，所以一併載入芫荽當備援。
  */
+// font-family → 自架的 CSS
+const FONT_CSS = {
+  'Huninn': '/fonts/huninn.css',
+  'Noto Sans TC': '/fonts/noto-sans-tc.css',
+  'Noto Serif TC': '/fonts/noto-serif-tc.css',
+  'LXGW WenKai TC': '/fonts/lxgw-wenkai-tc.css',
+  'Iansui': '/fonts/iansui.css',
+  'LXGW Marker Gothic': '/fonts/lxgw-marker-gothic.css',
+  'Klee One': '/fonts/klee-one.css',
+  'Yomogi': '/fonts/yomogi.css',
+  'Hachi Maru Pop': '/fonts/hachi-maru-pop.css',
+  'Yuji Syuku': '/fonts/yuji-syuku.css',
+  'Chenyuluoyan': '/fonts/chenyuluoyan.css',
+  'JasonHandwriting': '/fonts/jason-handwriting.css',
+};
+// 改了範例句或下面的字型名稱，要更新 scripts/fetch-fonts.mjs 的 PREVIEW_TEXT 並重跑 --previews-only
 const TF_SAMPLE = '晚餐吃什麼？記得帶傘喔 Aa 123';
 const TF_GROUPS = [
   { key: 'basic', name: '基本', note: null },
@@ -2366,24 +2379,22 @@ const TF_GROUPS = [
 const TYPEFACES = [
   // 基本
   { key: 'default', group: 'basic', name: '粉圓＋黑體', desc: '標題圓潤、內文清楚（預設）',
-    families: ['Huninn', 'Noto Sans TC:wght@300;400;500;700'], display: '--tf-round', body: '--tf-sans' },
+    families: ['Huninn', 'Noto Sans TC'], display: '--tf-round', body: '--tf-sans' },
   { key: 'sans', group: 'basic', name: '黑體', desc: '全部用思源黑體，最清楚好讀，長輩推薦',
-    families: ['Noto Sans TC:wght@300;400;500;700'], display: '--tf-sans', body: '--tf-sans' },
+    families: ['Noto Sans TC'], display: '--tf-sans', body: '--tf-sans' },
   { key: 'serif', group: 'basic', name: '宋體', desc: '思源宋體，書卷氣',
-    families: ['Noto Serif TC:wght@400;600;700'], display: '--tf-serif', body: '--tf-serif' },
+    families: ['Noto Serif TC'], display: '--tf-serif', body: '--tf-serif' },
   { key: 'kai', group: 'basic', name: '楷書', desc: '霞鶩文楷，像用毛筆寫的字',
-    families: ['LXGW WenKai TC:wght@400;700'], display: '--tf-kai', body: '--tf-kai' },
+    families: ['LXGW WenKai TC'], display: '--tf-kai', body: '--tf-kai' },
   { key: 'system', group: 'basic', name: '系統字體', desc: '用手機／電腦內建字體，開啟最快、不需下載',
     families: [], display: '--tf-system', body: '--tf-system' },
   // 手寫（繁體完整）
   { key: 'hand', group: 'hand', name: '芫荽', desc: '輕鬆自然的手寫感，筆畫清楚',
     families: ['Iansui'], display: '--tf-hand', body: '--tf-hand' },
   { key: 'chenyu', group: 'hand', name: '辰宇落雁體', desc: '台灣人氣手寫字，秀氣又工整',
-    families: [], css: '/fonts/chenyuluoyan.css', local: 'Chenyuluoyan',
-    display: '--tf-chenyu', body: '--tf-chenyu' },
+    families: ['Chenyuluoyan'], display: '--tf-chenyu', body: '--tf-chenyu' },
   { key: 'jason', group: 'hand', name: '清松手寫體', desc: '隨性的日常筆跡，像朋友寫的便條',
-    families: [], css: '/fonts/jason-handwriting.css', local: 'JasonHandwriting',
-    display: '--tf-jason', body: '--tf-jason' },
+    families: ['JasonHandwriting'], display: '--tf-jason', body: '--tf-jason' },
   { key: 'marker', group: 'hand', name: '霞鶩漫黑', desc: '麥克筆手寫感，筆畫粗一點更好讀',
     families: ['LXGW Marker Gothic'], display: '--tf-marker', body: '--tf-marker' },
   // 日系手寫（缺字以芫荽補）
@@ -2397,19 +2408,9 @@ const TYPEFACES = [
     families: ['Yuji Syuku', 'Iansui'], display: '--tf-yuji', body: '--tf-yuji' },
 ];
 const typefaceOf = (key) => TYPEFACES.find((t) => t.key === key) || TYPEFACES[0];
-const familyName = (f) => f.split(':')[0];
-const fontsUrl = (families, text) =>
-  'https://fonts.googleapis.com/css2?' +
-  families.map((f) => 'family=' + f.replace(/ /g, '+')).join('&') +
-  (text ? '&text=' + encodeURIComponent(text) : '') + '&display=swap';
-
-// 已載入完整字型的 family（index.html 靜態載入的預設字型也算）
+// 已掛上 CSS 的 family（index.html 靜態載入的預設字型，<link data-family="…"> 也算）
 const loadedFamilies = new Set();
-for (const link of document.querySelectorAll('link[href*="fonts.googleapis.com"]')) {
-  if (link.href.includes('text=')) continue;
-  for (const m of link.href.matchAll(/family=([^&:]+)/g))
-    loadedFamilies.add(decodeURIComponent(m[1]).replace(/\+/g, ' '));
-}
+for (const link of document.querySelectorAll('link[data-family]')) loadedFamilies.add(link.dataset.family);
 const fontLinkPromises = new Map();
 function addFontLink(href) {
   if (fontLinkPromises.has(href)) return fontLinkPromises.get(href);
@@ -2425,45 +2426,46 @@ function addFontLink(href) {
 
 // 這個字型是否還有東西要下載
 function typefaceNeedsDownload(tf) {
-  if (tf.css && !loadedFamilies.has(tf.local)) return true;
-  return tf.families.some((f) => !loadedFamilies.has(familyName(f)));
+  return tf.families.some((f) => !loadedFamilies.has(f));
 }
 
-// 載入某個字型的完整檔案；回傳的 Promise 在字型真的可用時才 resolve
+// 掛上某個 family 的 CSS（只掛一次）
+function loadFamilyCss(f) {
+  return addFontLink(FONT_CSS[f]).then(() => { loadedFamilies.add(f); });
+}
+
+// 載入某個字型；回傳的 Promise 在字型真的可用時才 resolve
 async function ensureTypefaceLoaded(key) {
   const tf = typefaceOf(key);
-  const jobs = [];
-  if (tf.css && !loadedFamilies.has(tf.local)) {
-    jobs.push(addFontLink(tf.css).then(() => { loadedFamilies.add(tf.local); }));
-  }
-  const missing = tf.families.filter((f) => !loadedFamilies.has(familyName(f)));
-  if (missing.length) {
-    jobs.push(addFontLink(fontsUrl(missing)).then(() => {
-      for (const f of missing) loadedFamilies.add(familyName(f));
-    }));
-  }
-  if (!jobs.length) return;
-  await Promise.all(jobs);
+  const missing = tf.families.filter((f) => !loadedFamilies.has(f));
+  if (!missing.length) return;
+  await Promise.all(missing.map(loadFamilyCss));
   if (document.fonts && document.fonts.load) {
-    const fams = [...missing.map(familyName), ...(tf.local ? [tf.local] : [])];
-    await Promise.all(fams.map((f) => document.fonts.load(`16px "${f}"`, TF_SAMPLE)));
+    await Promise.all(missing.map((f) => document.fonts.load(`16px "${f}"`, TF_SAMPLE)));
   }
 }
 
-// 選擇器預覽：Google 字型只下載預覽字串用到的字元子集；自架字型掛上 CSS 即可（只會抓用到的切片）
+// 選擇器預覽：Google Fonts 那 10 套用「只有預覽那幾十個字」的迷你字型（/fonts/previews.css，合計約 200 KB，
+// font-family 叫「<名稱> 預覽」，scripts/fetch-fonts.mjs 產生；改了字型名稱或 TF_SAMPLE 要重跑）；
+// 辰宇、清松沒有迷你版，照樣掛完整的 CSS（只抓預覽用到的那幾片）
+const PREVIEW_FAMILIES = new Set(['Huninn', 'Noto Sans TC', 'Noto Serif TC', 'LXGW WenKai TC', 'Iansui',
+  'LXGW Marker Gothic', 'Klee One', 'Yomogi', 'Hachi Maru Pop', 'Yuji Syuku']);
+// 每個字型變數（style.css 的 --tf-*）前幾順位的字型：預覽時換成迷你版，後面接原本的變數當備援
+const TF_VAR_FAMILIES = {
+  '--tf-round': ['Huninn', 'Noto Sans TC'], '--tf-sans': ['Noto Sans TC'], '--tf-serif': ['Noto Serif TC'],
+  '--tf-kai': ['LXGW WenKai TC'], '--tf-hand': ['Iansui', 'Huninn'], '--tf-chenyu': ['Chenyuluoyan', 'Iansui'],
+  '--tf-jason': ['JasonHandwriting', 'Iansui'], '--tf-marker': ['LXGW Marker Gothic', 'Iansui'],
+  '--tf-klee': ['Klee One', 'Iansui'], '--tf-yomogi': ['Yomogi', 'Iansui'], '--tf-hachi': ['Hachi Maru Pop', 'Iansui'],
+  '--tf-yuji': ['Yuji Syuku', 'Iansui'],
+};
+const previewFontStack = (v) => [...(TF_VAR_FAMILIES[v] || []).map((f) => (PREVIEW_FAMILIES.has(f) ? `"${f} 預覽"` : `"${f}"`)), `var(${v})`].join(', ');
 let previewFontsRequested = false;
 function loadTypefacePreviews() {
   if (previewFontsRequested) return;
   previewFontsRequested = true;
-  const fams = [];
-  for (const tf of TYPEFACES) {
-    if (tf.css) addFontLink(tf.css).then(() => { loadedFamilies.add(tf.local); }).catch(() => {});
-    for (const f of tf.families)
-      if (!loadedFamilies.has(familyName(f)) && !fams.includes(f)) fams.push(f);
-  }
-  if (!fams.length) return;
-  const text = [...new Set((TYPEFACES.map((t) => t.name).join('') + TF_SAMPLE + '（預設）').split(''))].join('');
-  addFontLink(fontsUrl(fams, text)).catch(() => {});
+  addFontLink('/fonts/previews.css').catch(() => {});
+  for (const f of new Set(TYPEFACES.flatMap((tf) => tf.families)))
+    if (!PREVIEW_FAMILIES.has(f) && !loadedFamilies.has(f)) loadFamilyCss(f).catch(() => {});
 }
 
 // 選擇器頂端的即時預覽：用目前選到的字型畫兩句對話
@@ -2498,10 +2500,10 @@ function openTypefacePicker() {
         const active = state.typeface === tf.key;
         const name = el('div', { class: 'tf-name', text: tf.name + (tf.key === 'default' ? '（預設）' : '') });
         const sample = el('div', { class: 'tf-sample', text: TF_SAMPLE });
-        name.style.fontFamily = `var(${tf.display})`;
-        sample.style.fontFamily = `var(${tf.body})`;
+        name.style.fontFamily = previewFontStack(tf.display);
+        sample.style.fontFamily = previewFontStack(tf.body);
         const tags = [];
-        if (!tf.families.length && !tf.css) tags.push('免下載');
+        if (!tf.families.length) tags.push('免下載');
         else if (loading.has(tf.key)) tags.push('下載中…');
         list.append(el('button', {
           type: 'button', role: 'radio', 'aria-checked': String(active),

@@ -674,3 +674,26 @@ test('AI prompt：提醒清單不要重複列、同一天照順序寫、退房�
   assert.ok(p.includes('照實際發生的先後順序寫'));
   assert.ok(p.includes('退房日是最後一晚的隔天'));
 });
+
+// ---------- 時間重疊提醒 ----------
+test('時間重疊：逐行檢查在後面那一行提醒，排好的那天也提醒；剛好接續、兩個時間點不算', () => {
+  const text = `出發：2027/03/10
+Day 1
+09:00-11:00 淺草寺 @淺草
+10:30-12:00 晴空塔 @押上
+12:00-13:00 午餐：拉麵 @押上
+12:30 搭電車 #交通
+13:00 抵達上野 #交通
+13:00 上野公園 @上野`;
+  const p = parseTripText(text, { trace: true });
+  const warn = p.lines.filter((l) => l.level === 'warn');
+  assert.equal(warn.length, 2, JSON.stringify(warn));
+  assert.ok(warn.some((l) => l.line === 4 && l.info.includes('和第 3 行「淺草寺」（09:00-11:00）時間重疊')), JSON.stringify(warn));
+  assert.ok(warn.some((l) => l.line === 6 && l.info.includes('第 5 行「午餐：拉麵」（12:00-13:00）')), JSON.stringify(warn));
+  // 剛好接續（11:00 結束、12:00 開始）、兩個都只有時間點（13:00 抵達、13:00 上野公園）不算
+  assert.ok(!p.lines.some((l) => l.line === 8 && l.level === 'warn'));
+  const { plan } = planTrip({ text });
+  assert.ok(plan.days[0].tips.some((t) => t.includes('「淺草寺」（09:00-11:00）和「晴空塔」（10:30-12:00）時間重疊')), plan.days[0].tips.join('\n'));
+  // 範本、AI 範例都沒有重疊
+  for (const t of [TRIP_TEMPLATE, AI_PROMPT_EXAMPLE]) assert.ok(!planTrip({ text: t }).plan.days.some((d) => d.tips.some((x) => x.includes('時間重疊'))));
+});
