@@ -520,3 +520,140 @@ test('多人編輯：記帳三方合併（依 id：新增、修改、刪除、�
   // 別人刪掉的項目，我只是改過：不會加回來
   assert.deepEqual(mergeExpenses(base, { ...base, items: [x1, { ...x2, amount: 9 }] }, { ...base, items: [x1] }).items.map((x) => x.id), ['a1']);
 });
+
+// ---------- 時段字照順序排、清單去重、住宿備註與天數（AI 整理出來的完整行程常見寫法）----------
+const HINT_TRIP = `旅程：北海道滑雪 4 日
+出發：2027/01/20
+天數：4
+旅伴：爸媽、小孩
+節奏：輕鬆
+住宿：札幌站前飯店 01/20-01/21
+住宿：二世谷山頂度假村 01/21-01/22
+住宿：小樽運河旅館 01/22-01/25 // 飯店名稱待確認
+
+Day 1 札幌
+13:00 桃園機場起飛 #交通
+17:30 抵達新千歲機場 #交通
+傍晚 新千歲機場搭 JR 前往札幌站 #交通
+晚上 札幌站附近飯店 Check-in #住宿
+晚上 螃蟹料理 @札幌 #餐食 // 店家待確認
+
+Day 2 二世谷
+早上 早餐、退房 @札幌 #餐食
+早上 札幌站搭巴士前往二世谷 #交通
+上午 寄放行李、租借滑雪裝備 @二世谷 #活動
+上午 二世谷滑雪 Day 1 @二世谷 #活動
+中午 雪場午餐 @二世谷 #餐食
+下午 二世谷滑雪 Day 1 @二世谷 #活動
+下午 二世谷山頂度假村 Check-in #住宿
+晚上 飯店晚餐 Buffet @二世谷 #餐食 // 優先品嚐和牛涮涮鍋、帝王蟹
+晚上 飯店溫泉 @二世谷 #休息
+
+Day 3 小樽
+早上 早餐、退房 @二世谷 #餐食
+09:30 飯店搭直達巴士前往小樽 #交通
+上午 !北一硝子參觀 @小樽 #景點
+中午 小樽壽司午餐 @小樽 #餐食
+下午 小樽運河散步、音樂盒堂 @小樽 #景點
+晚上 小樽運河旅館 Check-in #住宿
+
+Day 4 札幌
+早上 二條市場吃早餐 @札幌 #餐食
+上午 !北海道神宮參拜 @札幌 #景點
+中午 搭 JR 前往新千歲機場 #交通
+下午 機場逛伴手禮 @新千歲機場 #購物
+18:30 新千歲機場起飛 #交通
+
+必去：
+- !二世谷滑雪 @二世谷
+- !北海道神宮 @札幌
+
+想去：
+- 音樂盒堂 @小樽
+- 札幌電視塔 @札幌
+- 唐吉訶德札幌站前店 @札幌
+
+想吃：
+- 二世谷晚餐Buffet @二世谷
+- 和牛涮涮鍋、帝王蟹 @二世谷
+- 小樽壽司 @小樽
+`;
+
+const minOf = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+
+test('時段字：照寫的順序排在那個時段裡，不受「輕鬆＋長輩小孩」的 10:00 出門限制，也不會擠到半夜', () => {
+  const { plan } = planTrip({ text: HINT_TRIP });
+  assert.equal(plan.days.length, 4);
+  const d2 = plan.days[1].items;
+  assert.equal(d2[0].title, '早餐、退房');
+  assert.equal(d2[0].time, '09:00');
+  const order = d2.map((it) => it.title);
+  assert.deepEqual(order.slice(0, 5), ['早餐、退房', '札幌站搭巴士前往二世谷', '寄放行李、租借滑雪裝備', '二世谷滑雪 Day 1', '雪場午餐']);
+  const lunch = d2.find((it) => it.title === '雪場午餐');
+  assert.ok(minOf(lunch.time) >= minOf('12:00') && minOf(lunch.time) < minOf('13:00'), lunch.time);
+  const ski = d2.filter((it) => it.title === '二世谷滑雪 Day 1');
+  assert.equal(ski.length, 2);
+  assert.ok(minOf(ski[0].end) <= minOf('12:00'), `上午的滑雪 ${ski[0].time}-${ski[0].end} 超出上午`);
+  for (const day of plan.days) for (const it of day.items) assert.notEqual(it.time, '23:59', `${day.date} ${it.title}`);
+});
+
+test('時段字：前面有確切時間的項目就接在它後面（抵達、巴士），寫在它前面的照樣排在前面', () => {
+  const { plan } = planTrip({ text: HINT_TRIP });
+  const d1 = plan.days[0].items;
+  const jr = d1.find((it) => it.title.startsWith('新千歲機場搭 JR'));
+  assert.ok(minOf(jr.time) > minOf('17:30'), jr.time);
+  const d3 = plan.days[2].items;
+  assert.equal(d3[0].title, '早餐、退房');
+  assert.ok(minOf(d3[0].end) <= minOf('09:30'), `早餐 ${d3[0].time}-${d3[0].end} 應該在 09:30 巴士前`);
+  const d4 = plan.days[3].items;
+  const fly = d4.findIndex((it) => it.title === '新千歲機場起飛');
+  assert.equal(fly, d4.length - 1, '起飛要在最後');
+  for (const it of d4.slice(0, fly)) assert.ok(minOf(it.end || it.time) <= minOf('18:30'), `${it.title} 排到起飛後`);
+});
+
+test('時段字寫的餐也算數：有「晚上 #餐食」的那天不會再從想吃清單塞一個晚餐（第一天不會出現別區的餐）', () => {
+  const { plan } = planTrip({ text: HINT_TRIP });
+  const d1 = plan.days[0].items;
+  assert.ok(!d1.some((it) => /晚餐|二世谷/.test(it.title + (it.place || ''))), d1.map((it) => it.title).join('、'));
+  for (const day of plan.days) assert.ok(!day.items.some((it) => /^(午餐|晚餐)：/.test(it.title)), `${day.date} 多塞了清單的餐`);
+});
+
+test('清單去重：已經寫在某一天的（名稱不同、寫在備註裡、開頭有地名）不會再排一次，逐行檢查會註明', () => {
+  const parsed = parseTripText(HINT_TRIP, { trace: true });
+  const wishTitles = parsed.wishes.map((w) => w.title);
+  for (const gone of ['二世谷滑雪', '北海道神宮', '音樂盒堂', '二世谷晚餐Buffet', '和牛涮涮鍋、帝王蟹', '小樽壽司'])
+    assert.ok(!wishTitles.includes(gone), `${gone} 應該被當成已經排過`);
+  assert.ok(wishTitles.includes('札幌電視塔'));
+  assert.ok(wishTitles.includes('唐吉訶德札幌站前店'), '交通項目的站名不能把它算成已排過');
+  assert.ok(parsed.lines.some((l) => l.info.includes('已經在 Day 2')), '逐行檢查要說明已經在哪一天');
+  const { plan } = planTrip({ text: HINT_TRIP });
+  const all = plan.days.flatMap((d) => d.items.map((it) => it.title));
+  assert.equal(all.filter((t) => t.startsWith('北海道神宮')).length, 1);
+  assert.equal(all.filter((t) => t.startsWith('二世谷滑雪')).length, 2); // Day 1 上午、下午各一次，沒有第三次
+});
+
+test('「中午」從標題拿掉，「午餐」「早餐」照留', () => {
+  const p = parseTripText('Day 1\n中午 雪場午餐 @二世谷 #餐食\n午餐 拉麵\n早餐 飯店');
+  assert.deepEqual(p.days[0].items.map((it) => [it.hint, it.title]), [['12:00', '雪場午餐'], ['12:00', '午餐 拉麵'], ['08:00', '早餐 飯店']]);
+});
+
+test('住宿後面的 // 備註不影響日期；寫了天數就以天數為準，退房日超過會提醒', () => {
+  const p = parseTripText(HINT_TRIP);
+  assert.deepEqual(p.stays[2], { name: '小樽運河旅館', from: '2027-01-22', to: '2027-01-25' });
+  assert.equal(p.meta.stay, undefined);
+  const { plan } = planTrip({ text: HINT_TRIP });
+  assert.equal(plan.days.length, 4);
+  assert.equal(plan.days[2].stay, '小樽運河旅館');
+  assert.equal(plan.days[3].stay || '', '');
+  assert.ok(plan.suggestions.some((s) => s.includes('小樽運河旅館') && s.includes('天數：4')), plan.suggestions.join('\n'));
+  // 沒寫天數：照樣用退房日推算天數
+  const { plan: p2 } = planTrip({ text: '出發：2027/01/20\n住宿：A 飯店 01/20-01/23\nDay 1\n10:00 散步' });
+  assert.equal(p2.days.length, 4);
+});
+
+test('AI prompt：提醒清單不要重複列、同一天照順序寫、退房日不能超過天數', () => {
+  const p = aiPrompt();
+  assert.ok(p.includes('已經寫在某一天的景點、餐廳，不要再列進清單'));
+  assert.ok(p.includes('照實際發生的先後順序寫'));
+  assert.ok(p.includes('退房日是最後一晚的隔天'));
+});

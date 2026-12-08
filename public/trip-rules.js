@@ -167,7 +167,8 @@ const TIME_WORDS = [
   [/^(清晨|一早)\s*/, '07:00', true],
   [/^早餐/, '08:00', false],
   [/^(早上|上午)\s*/, '09:00', true],
-  [/^(中午|午餐|中餐)/, '12:00', false],
+  [/^中午\s*/, '12:00', true],
+  [/^(午餐|中餐)/, '12:00', false],
   [/^下午\s*/, '14:00', true],
   [/^(傍晚|黃昏)\s*/, '17:00', true],
   [/^晚餐/, '18:00', false],
@@ -566,7 +567,8 @@ function makeAreaResolver(userAreas = [], userMoves = []) {
 function matchMeta(plain) {
   for (const [key, re] of META_RULES) {
     const m = plain.match(re);
-    if (m) return { key, value: m[1].trim() };
+    // 「住宿：飯店 03/02-03/04 // 飯店名稱待確認」：先拿掉 // 備註（網址的 https:// 前面沒有空白，不受影響）
+    if (m) return { key, value: m[1].replace(/(?:^|\s)\/\/.*$/, '').trim() };
   }
   return null;
 }
@@ -608,6 +610,7 @@ export function parseTripText(text, opts = {}) {
       if (!it.title) continue;
       if (l.must) it.must = true;
       if (dupNote(it, n, true).length) continue;
+      it.__line = n;
       wishes.push(it);
       shown.push(it.title);
       l.count++;
@@ -685,7 +688,7 @@ export function parseTripText(text, opts = {}) {
       }
       if (list.must) it.must = true;
       const dup = dupNote(it, n, true);
-      if (!dup.length) { wishes.push(it); list.count++; }
+      if (!dup.length) { it.__line = n; wishes.push(it); list.count++; }
       itemLog(n, it, listLabel(list), [...dup, ...(it.time ? [{ level: 'info', text: '清單裡的時間只當參考，還是會自動安排' }] : [])]);
     } else if (current) {
       const it = parseItemLine(line, '');
@@ -696,7 +699,7 @@ export function parseTripText(text, opts = {}) {
       const it = parseItemLine(line, '');
       if (!it.title) { log(n, 'skip', it.warnings[0] || '看不懂這一行（沒有內容）', 'warn'); return; }
       const dup = dupNote(it, n, true);
-      if (!dup.length) wishes.push(it);
+      if (!dup.length) { it.__line = n; wishes.push(it); }
       itemLog(n, it, '想去', [...dup, { level: 'info', text: '前面還沒有任何一天，當成想去清單（要排在某天，請先寫 Day 1）' }]);
     }
   });
@@ -775,7 +778,51 @@ export function parseTripText(text, opts = {}) {
     return true;
   }
 
-  return { meta, days, wishes: wishes.filter((w) => w.title), stays, areas, moves, lines };
+  // 清單裡的項目如果已經寫在某一天（名稱不完全一樣也算，例：「秀林寺」和「秀林寺參拜…」），就不再排一次
+  const kept = [];
+  for (const w of wishes) {
+    if (!w.title) continue;
+    const hit = coveredByDay(w, days);
+    if (!hit) { kept.push(w); continue; }
+    if (lines) {
+      const note = `已經在 ${dayLabel(hit.day)}（${hit.item.title}），不會再排一次`;
+      const entry = [...lines].reverse().find((l) => l.line === w.__line);
+      if (entry) {
+        entry.info += `｜「${w.title}」${note}`;
+        if (entry.level === 'ok') entry.level = 'info';
+      }
+    }
+  }
+  for (const w of kept) delete w.__line;
+
+  return { meta, days, wishes: kept, stays, areas, moves, lines };
+}
+
+// 清單項目 w 是不是已經寫在某一天：名稱（用「、」拆開的每一段；開頭的地名也試著拿掉）
+// 出現在那天某個項目的名稱或備註裡，或那個項目的名稱整個出現在這一段裡。回傳 { day, item } 或 null。
+function coveredByDay(w, days) {
+  const place = normTitle(w.place || '');
+  const segs = [];
+  for (const part of splitList(w.title)) {
+    const seg = normTitle(part);
+    if ([...seg].length >= 2) segs.push(seg);
+    if (place && seg.startsWith(place)) {
+      const rest = seg.slice(place.length);
+      if ([...rest].length >= 3) segs.push(rest);
+    }
+  }
+  if (!segs.length) return null;
+  for (const day of days) {
+    for (const item of day.items) {
+      const title = normTitle(item.title);
+      const note = normTitle(item.note || '');
+      // 反過來（項目名稱整個出現在清單裡）只看非交通項目：「仙台站」這種交通站名不能把「唐吉訶德仙台站西口店」算進去
+      const whole = item.category !== '交通' && [...title].length >= 3;
+      if (segs.some((s) => title.includes(s) || (note && note.includes(s)) || (whole && s.includes(title))))
+        return { day, item };
+    }
+  }
+  return null;
 }
 
 // ---------- 一次匯入多趟 ----------
@@ -1036,7 +1083,17 @@ export function planTrip(input = {}) {
   // 4. 總天數
   const sightWishes = wishes.filter((w) => !isMeal(w));
   let dayCount = Math.max(input.days || 0, meta.days || 0, slots.size ? Math.max(...slots.keys()) + 1 : 0);
-  if (startDate) for (const s of parsed.stays) if (s.to) dayCount = Math.max(dayCount, diffDays(startDate, s.to) + 1);
+  // 住宿的退房日可以把天數往後延；但自己寫了「天數：」（或表單填了天數）就以天數為準，只提醒
+  const daysGiven = input.days || meta.days || 0;
+  const stayOver = [];
+  if (startDate) {
+    for (const s of parsed.stays) {
+      if (!s.to) continue;
+      const need = diffDays(startDate, s.to) + 1;
+      if (!daysGiven) dayCount = Math.max(dayCount, need);
+      else if (need > dayCount) stayOver.push(s);
+    }
+  }
   if (!dayCount) {
     const perDay = dayEnd0 - dayStart0 - 2 * MEAL_COST;
     const parkDays = sightWishes.filter((w) => w.allDay).length;
@@ -1079,7 +1136,12 @@ export function planTrip(input = {}) {
       return sum + overlap + (overlap && it.category !== '交通' ? MOVE_MIN : 0);
     }, 0);
     const parkDay = items.some((it) => it.allDay);
-    const hasMeal = (lo, hi, re) => items.some((it) => isMeal(it) && ((it.time && toMin(it.time) >= lo && toMin(it.time) < hi) || re.test(it.title)));
+    // 這天已經有午餐／晚餐了嗎：寫了確切時間或時段字（中午、晚上…）的餐都算
+    const hasMeal = (lo, hi, re) => items.some((it) => {
+      if (!isMeal(it)) return false;
+      const t = it.time || it.hint;
+      return (t && toMin(t) >= lo && toMin(t) < hi) || re.test(it.title);
+    });
     const needLunch = !parkDay && start <= toMin('13:00') && end >= toMin('13:30') && !hasMeal(toMin('11:00'), toMin('14:30'), LUNCH_RE);
     const needDinner = end >= toMin('19:00') && start <= toMin('19:30') && !hasMeal(toMin('17:00'), toMin('21:30'), DINNER_RE);
     const flexCost = items.filter((it) => !it.time && !it.allDay).reduce((sum, it) => sum + dur(it) + MOVE_MIN, 0);
@@ -1222,8 +1284,63 @@ export function planTrip(input = {}) {
     const areaKeys = [...byArea.keys()].sort((a, b) => ((b === lastKey || b === lastArea) - (a === lastKey || a === lastArea)));
     const flexAll = [...explicit, ...areaKeys.flatMap((k) => byArea.get(k))];
 
-    // 有「早上／下午／晚上」的項目：先固定在那個時段（避開已有時間的項目）
-    for (const it of flexAll.filter((x) => x.hint && !x.allDay)) {
+    // 這天自己寫的、有「早上／中午／下午…」的項目：照寫的順序排，不受節奏的出門時間限制。
+    // 相鄰、時段一樣的算一組（「早上」「上午」都是 09:00，同一組）；可用時間從這個時段開始
+    // （前面有項目就接在它後面），到下一組的時段或下一個寫了確切時間的項目為止。
+    // 放不下就按比例縮短（最短 15 分鐘、中間不留移動時間），不會一路往後推到半夜。
+    const written = new Set();
+    {
+      const seq = d.items.filter((x) => !x.allDay && (x.time || x.hint));
+      let cursor = 0;
+      for (let k = 0; k < seq.length;) {
+        const first = seq[k];
+        if (first.time) {
+          const s = toMin(first.time);
+          cursor = Math.max(cursor, first.end ? Math.max(s + 15, toMin(first.end)) : s + dur(first));
+          k++;
+          continue;
+        }
+        const h = toMin(first.hint);
+        let j = k;
+        while (j < seq.length && !seq[j].time && toMin(seq[j].hint) === h) j++;
+        const group = seq.slice(k, j);
+        k = j;
+        const start = Math.max(h, cursor);
+        const next = seq[j];
+        let limit = next ? (next.time ? toMin(next.time) : toMin(next.hint)) : (h >= toMin('17:00') ? Math.max(d.end, toMin('22:00')) : d.end);
+        if (limit <= start) limit = start;
+        const want = group.map((x) => dur(x));
+        const total = want.reduce((a, b) => a + b, 0);
+        const room = limit - start;
+        let gap = 0;
+        let lens = want;
+        if (total + (group.length - 1) * 10 <= room) gap = 10;
+        else if (total > room) {
+          lens = want.map((m) => Math.max(15, round5(m * room / total)));
+          // 取整到 5 分鐘後加總可能超過一點：從最長的那件扣回來（每件最短 15 分鐘）
+          let over = lens.reduce((a, b) => a + b, 0) - room;
+          while (over > 0) {
+            const big = lens.indexOf(Math.max(...lens));
+            if (lens[big] <= 15) break;
+            lens[big] -= 5;
+            over -= 5;
+          }
+        }
+        let s = start;
+        for (let q = 0; q < group.length; q++) {
+          const it = group[q];
+          const e = s + lens[q];
+          if (it.hours && e > it.hours.c + 10) it.__closedLate = true;
+          add({ it, s, e, area: areaOf(it), auto: true });
+          written.add(it);
+          cursor = e;
+          s = e + gap;
+        }
+      }
+    }
+
+    // 其他有「早上／下午／晚上」的項目（清單排進來的）：先固定在那個時段（避開已有時間的項目）
+    for (const it of flexAll.filter((x) => x.hint && !x.allDay && !written.has(x))) {
       const dd = dur(it);
       const area = areaOf(it);
       let s = Math.max(toMin(it.hint), d.start, it.hours ? it.hours.o : 0);
@@ -1237,8 +1354,12 @@ export function planTrip(input = {}) {
     const queue = flexAll.filter((x) => !x.hint || x.allDay);
 
     const covers = (a, b) => occupied.some((o) => o.s <= toMin(a) && o.e >= toMin(b));
-    const hasMealAt = (lo, hi, re) => d.items.some((it) => isMeal(it)
-      && ((it.time && toMin(it.time) >= toMin(lo) && toMin(it.time) < toMin(hi)) || re.test(it.title)));
+    // 寫了確切時間或時段字（中午、晚上…）的餐都算
+    const hasMealAt = (lo, hi, re) => d.items.some((it) => {
+      if (!isMeal(it)) return false;
+      const t = it.time || it.hint;
+      return (t && toMin(t) >= toMin(lo) && toMin(t) < toMin(hi)) || re.test(it.title);
+    });
     // 一整天都沒有安排（或只有交通）就不硬塞午晚餐，留給「這天還沒有安排」的提醒
     const nothing = !active(d);
     const allDayHere = d.parkDay || flexAll.some((it) => it.allDay);
@@ -1429,6 +1550,9 @@ export function planTrip(input = {}) {
   const packing = [dest && !dest.intl ? '身分證／健保卡' : '護照（效期 6 個月以上）', '手機與充電線', '行動電源', '換洗衣物', '個人常備藥', '好走的鞋子', '雨具'];
 
   if (!startDate) suggestions.push('還沒有出發日期：在資料最上面加一行「出發：2026/12/20」，就會自動排上日期與星期。');
+  for (const s of stayOver) {
+    suggestions.push(`住宿「${s.name}」寫到 ${fmtMD(s.to)}退房，超過這趟的 ${dayCount} 天（最後一天 ${fmtMD(addDays(startDate, dayCount - 1))}），已經照「天數：${dayCount}」排；請確認退房日或天數哪個寫錯。`);
+  }
   if (unplacedMust.length) {
     suggestions.push(`⭐ 必去的「${unplacedMust.map((w) => w.title).join('、')}」排不進去：可以增加天數、把節奏改成「緊湊」，或刪掉一些非必去的地方。`);
   }
@@ -1801,12 +1925,13 @@ Day 5
 // 輸入規則說明（和 README「旅遊行程輸入規則」一致）
 export const TRIP_RULE_LINES = [
   ['基本資料', '「欄位：內容」一行一個：旅程、出發、天數、目的地、旅伴、人數、節奏（輕鬆／一般／緊湊）、預算、住宿。'],
-  ['住宿', '「住宿：飯店 12/20-12/22」表示 12/20、12/21 兩晚；寫在某一天底下就是那天晚上住哪。'],
+  ['住宿', '「住宿：飯店 12/20-12/22」表示 12/20、12/21 兩晚（後面的日期是退房日）；寫在某一天底下就是那天晚上住哪。有寫「天數：」時以天數為準，退房日超過會提醒。'],
   ['每一天', '單獨一行寫 Day 1、D1、第一天、12/20 或 2026-12-20，後面的字會變成當天主題（例：Day 3 京都）。'],
   ['行程項目', '一行一件事：[時間] 要做的事 [@地點] [#分類] [// 備註]。時間可寫 09:00、9:00-11:30，或早上／中午／下午／傍晚／晚上。'],
+  ['時段', '寫了早上／中午／下午／傍晚／晚上的項目，照寫的順序排在那個時段裡（不受節奏的出門時間影響）；同一個時段寫太多件，會自動縮短每件的時間，不會擠到下一個時段。'],
   ['分類', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息；沒寫會依關鍵字自動判斷（機場→交通、拉麵→餐食…）。'],
   ['地圖連結', '在項目後面貼上 Google 地圖的分享連結，📍 會直接開到那個地點；完整網址還能讀出地名與座標，導航更準。'],
-  ['想去清單', '「想去：」底下一行一個（或用、隔開），遇到空行就結束；程式會自動分配到有空的日子，同一區的排在同一天。'],
+  ['想去清單', '「想去：」底下一行一個（或用、隔開），遇到空行就結束；程式會自動分配到有空的日子，同一區的排在同一天。已經寫在某一天的地方（名稱寫法不同也算，例：「秀林寺」和「秀林寺參拜」）不會再排一次。'],
   ['必去', '前面加 ! 或 ★、後面加（必去），或列在「必去：」清單 → 最優先排入，天數不夠時最後才被捨棄。'],
   ['營業時間', '項目後面寫「營業 09:00-17:00」「公休 週一」，排程會避開還沒開門、已經關門的時段和公休日。'],
   ['想吃清單', '「想吃：燒肉、拉麵」會排進各天的午餐、晚餐（「必吃：」優先）；沒指定的餐會補上「午餐／晚餐」。'],
@@ -1840,12 +1965,14 @@ export function aiPrompt() {
 節奏：輕鬆、一般、緊湊 三選一
 預算：例如「每人 4 萬」或「總共 10 萬日圓」
 住宿：飯店名稱 入住日-退房日（例：「住宿：難波○○飯店 12/20-12/22」＝住 12/20、12/21 兩晚；換飯店就再寫一行）
+  退房日是最後一晚的隔天；最後一間的退房日就是回程那天，不能超過「出發日＋天數－1」
 
 二、每一天：用單獨一行「Day 1」「Day 2」……開頭，後面可以接當天主題（例：Day 3 京都）；日期不用寫在這一行。
 
 三、行程項目：寫在某一天底下，一行一件事，依序是
 時間 要做的事 @地區 #分類 營業時間 公休 地圖連結 // 備註
 - 時間：07:30 或 09:00-11:30；沒有確切時間就寫「早上、中午、下午、傍晚、晚上」其中一個，或乾脆不寫
+- 同一天的項目照實際發生的先後順序寫；寫了時段的項目，程式會照這個順序排在那個時段裡
 - @地區：所在的城市或區域（例：@京都、@難波），程式用它判斷順路和移動時間
 - #分類 只能用這幾個：#景點 #餐食 #交通 #住宿 #購物 #活動 #休息
 - 營業時間寫成「營業 09:00-17:00」；公休寫成「公休 週一」
@@ -1857,6 +1984,8 @@ export function aiPrompt() {
 
 四、還沒決定哪一天去的地方：放在最後，分成下面三種清單（沒有就省略）
 清單名稱自己一行，底下一行一個、用「- 」開頭；清單中間不要空行，清單結束要空一行
+只放「還沒排進任何一天」的地方：已經寫在某一天的景點、餐廳，不要再列進清單；
+要標示一定要去，直接在那一天的項目前面加「!」
 必去：
 - 地點名稱 @地區
 想去：
