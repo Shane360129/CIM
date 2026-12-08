@@ -5,7 +5,7 @@ import {
   parseDayHeader, parseTripText, planTrip, normalizePlan, splitTrips, analyzeTrips, keepFromPlan,
   planToRuleText, planToIcs, parseBudget, parsePeople, itemMapQuery, mapsSearchUrl, dayRouteUrl,
   cleanMapsUrl, cleanLL, itemMapUrl, routePoint, legRouteUrl, travelModeOf, mergePacking, mergeExpenses,
-  TRIP_TEMPLATE, TRIP_RULE_LINES, aiPrompt,
+  TRIP_TEMPLATE, TRIP_RULE_LINES, aiPrompt, AI_PROMPT_EXAMPLE,
 } from '../public/trip-rules.js';
 
 const TEMPLATE = `旅程：京阪 5 日親子遊
@@ -402,7 +402,7 @@ test('範本：照規則匯入沒有任何 ⚠️，排得出 5 天', () => {
   assert.ok(TRIP_RULE_LINES.some(([k]) => k === '地圖連結'));
 });
 
-test('AI 整理用的 prompt：規則重點都有寫，範例就是範本、照樣匯入不會出錯', () => {
+test('AI 整理用的 prompt：規則重點都有寫，範例照樣匯入不會出錯', () => {
   const p = aiPrompt();
   for (const must of ['```text', '旅程：', '出發：', 'Day 1', '#景點 #餐食 #交通 #住宿 #購物 #活動 #休息', '營業 09:00-17:00',
     '公休 週一', '必去：', '想去：', '想吃：', '==== 下一趟 ====', '//', '不要自己編造', 'Google 地圖連結', '30000']) {
@@ -410,9 +410,26 @@ test('AI 整理用的 prompt：規則重點都有寫，範例就是範本、照�
   }
   const ex = p.match(/```text\n([\s\S]*?)\n```\s*$/);
   assert.ok(ex, 'prompt 最後要有一個 ```text 範例');
-  assert.equal(ex[1], TRIP_TEMPLATE);
+  assert.equal(ex[1], AI_PROMPT_EXAMPLE);
   // 使用者可能連 ``` 一起複製貼上：照樣能匯入
-  assert.deepEqual(warnLines(`\`\`\`text\n${TRIP_TEMPLATE}\n\`\`\``), []);
+  assert.deepEqual(warnLines(`\`\`\`text\n${AI_PROMPT_EXAMPLE}\n\`\`\``), []);
+});
+
+test('AI prompt：每一行都要寫明確時間（不用時段字），範例每一天的每一行都有時間、照時間排出來', () => {
+  const p = aiPrompt();
+  assert.ok(p.includes('每一天底下的每一行都要有明確的時間'));
+  assert.ok(p.includes('不要寫「早上、中午、下午、傍晚、晚上」這種時段字'));
+  assert.ok(p.includes('時間為估計'));
+  assert.ok(!p.includes('沒有確切時間就寫「早上'), '舊的「可以寫時段字」規則要拿掉');
+  const parsed = parseTripText(AI_PROMPT_EXAMPLE);
+  assert.equal(parsed.days.length, 4);
+  for (const d of parsed.days) for (const it of d.items) assert.ok(it.time && !it.hint, `範例 Day ${d.day}「${it.title}」沒有明確時間`);
+  const { plan } = planTrip({ text: AI_PROMPT_EXAMPLE });
+  assert.equal(plan.days.length, 4);
+  assertNoOverlap(plan);
+  const d1 = plan.days[0].items;
+  assert.equal(d1.find((it) => it.title === '道頓堀散步').time, '19:30');
+  assert.ok(!d1.some((it) => /^(午餐|晚餐)$/.test(it.title)), '寫好午晚餐的日子不會再補');
 });
 
 test('從 AI 複製來的文字：``` 程式碼框略過、**粗體** 去掉星號', () => {
