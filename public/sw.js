@@ -3,7 +3,8 @@
 
 // 離線開啟：把網頁本身（HTML、程式、樣式、圖示）存起來；沒網路時用存下來的版本打開。
 // 旅程資料不放在這裡（由 app.js 存在這台裝置，登出時清掉）；/api、/ws 一律不經過快取。
-const SHELL = 'cim-shell-v1';
+// v2：移除牧場後換新名字，裝置上舊快取裡的牧場檔案會在 activate 時一起清掉
+const SHELL = 'cim-shell-v2';
 const SHELL_FILES = [
   '/', '/app.js', '/style.css', '/trip-rules.js', '/icon.svg', '/doc.svg', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/apple-touch-icon.png',
@@ -46,25 +47,6 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/sw.js') return;              // service worker 自己不進快取
   if (url.pathname.startsWith('/api/') || url.pathname === '/ws') return;
-
-  // 晴耕谷（/games/farm/）：先連網路拿最新的，連不上才用快取。
-  // 遊戲是很多個互相 import 的模組，新舊版混在一起會壞掉，所以不能用「先回快取」的做法，
-  // 也不套 networkFirst 的 4 秒逾時（逾時改用快取會讓部分模組變成舊版）
-  if (url.pathname.startsWith('/games/farm/')) {
-    e.respondWith((async () => {
-      const cache = await caches.open(SHELL);
-      try {
-        const res = await fetch(req, { cache: 'no-cache' });
-        if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
-        return res;
-      } catch (err) {
-        const hit = await cache.match(req);
-        if (hit) return hit;
-        throw err;
-      }
-    })());
-    return;
-  }
 
   e.respondWith(networkFirst(req));
 });
