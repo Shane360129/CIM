@@ -972,6 +972,7 @@ function openConv(convId) {
   cancelRec();
   updateChatHeader(conv);
   updatePinBanner(convId);
+  updateCalBanner(convId);
   applyWallpaper(conv);
   const mineMember = conv.members.find((x) => x.userId === state.me.id);
   state.unreadMarker = conv.unread > 0 && mineMember
@@ -2001,7 +2002,10 @@ function handleWsEvent(ev) {
     case 'pin': handlePin(ev); break;
     case 'shopping-changed': if (state.toolsOpen && state.toolTab === 'shopping') renderShopping(); break;
     case 'events-changed': if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); break;
-    case 'ext-calendar-changed': if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar(); break;
+    case 'ext-calendar-changed':
+      if (state.toolsOpen && state.toolTab === 'calendar') renderCalendar();
+      if (state.currentConv) updateCalBanner(state.currentConv);
+      break;
     case 'event-reminder': handleEventReminder(ev); break;
     case 'trips-changed': handleTripsChanged(ev); break;
   }
@@ -2693,6 +2697,63 @@ function updatePinBanner(convId) {
   banner.classList.remove('hidden');
 }
 
+/* ---------- 行程提醒列（聊天室標題下面）----------
+ * 顯示「我連結的行事曆」（每個聊天室都看得到，只有我自己看得到這一條）
+ * 加上成員開放給這個聊天室的行事曆，今天起 7 天內的行程：最近的一筆＋還有幾筆。
+ * 點一下打開這個聊天室的「📅 行事曆」；✕ 今天先收起來（只記在這台裝置）。
+ */
+const CAL_BANNER_DAYS = 7;
+const localYmd = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const calBannerHidden = () => { try { return JSON.parse(localStorage.getItem('cim_calbanner_hide') || '{}'); } catch { return {}; } };
+
+function calDayLabel(date, today) {
+  const diff = Math.round((ymdDate(date) - ymdDate(today)) / 86400000);
+  if (diff <= 0) return '今天';
+  if (diff === 1) return '明天';
+  if (diff === 2) return '後天';
+  const d = ymdDate(date);
+  return `週${WEEKDAYS[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+// 從 /api/conversations/:id/ext-calendar 的回應挑出接下來 7 天、還沒結束的行程（依時間排）
+function calBannerEvents(data, now = new Date()) {
+  const today = localYmd(now);
+  const until = localYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + CAL_BANNER_DAYS - 1));
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const list = [];
+  for (const cal of data.calendars || []) {
+    for (const e of cal.events || []) {
+      if (e.endDate < today || e.startDate > until) continue;
+      // 今天已經結束的（有時間、而且結束時間或開始時間已經過了）不提醒
+      if (!e.allDay && e.endDate === today && (e.endTime || e.startTime) && (e.endTime || e.startTime) <= hhmm) continue;
+      const day = e.startDate < today ? today : e.startDate;
+      list.push({ ...e, day, mine: cal.mine, owner: cal.mine ? '' : nameOf(cal.ownerId, cal.ownerName) });
+    }
+  }
+  return list.sort((a, b) => (a.day + (a.allDay ? '' : a.startTime || '')).localeCompare(b.day + (b.allDay ? '' : b.startTime || '')));
+}
+
+async function updateCalBanner(convId) {
+  const banner = $('cal-banner');
+  if (banner.dataset.conv !== String(convId)) banner.classList.add('hidden'); // 換了聊天室：先藏起來，不顯示上一個的內容
+  banner.dataset.conv = String(convId);
+  const today = localYmd();
+  if (calBannerHidden()[convId] === today) { banner.classList.add('hidden'); return; }
+  let data;
+  try { data = await api(`/api/conversations/${convId}/ext-calendar`); } catch { return; }
+  if (state.currentConv !== convId) return; // 抓的期間換了聊天室
+  const events = calBannerEvents(data);
+  if (!events.length) { banner.classList.add('hidden'); return; }
+  const e = events[0];
+  const when = e.allDay ? (e.startDate < today ? '進行中' : '全天') : e.startTime || '';
+  const range = e.endDate !== e.startDate ? `（到 ${ymdDate(e.endDate).getMonth() + 1}/${ymdDate(e.endDate).getDate()}）` : '';
+  $('cal-text').textContent = `${calDayLabel(e.day, today)} ${when} ${e.title}${range}${e.owner ? `（${e.owner}）` : ''}`
+    + (events.length > 1 ? ` · ${CAL_BANNER_DAYS} 天內還有 ${events.length - 1} 筆` : '');
+  banner.title = events.slice(0, 8).map((x) => `${calDayLabel(x.day, today)} ${x.allDay ? '全天' : x.startTime || ''} ${x.title}${x.owner ? `（${x.owner}）` : ''}`).join('\n');
+  banner.classList.remove('hidden');
+}
+
 /* ---------- 語音訊息 ---------- */
 
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -3182,6 +3243,7 @@ async function openConvAt(convId, mid) {
   clearReply();
   cancelRec();
   updateChatHeader(conv);
+  updateCalBanner(convId);
   try {
     const data = await api(`/api/conversations/${convId}/messages?around=${mid}`);
     state.msgCache.set(convId, {
@@ -5985,6 +6047,20 @@ function bindEvents() {
   $('pin-banner').addEventListener('click', () => {
     const cache = state.msgCache.get(state.currentConv);
     if (cache && cache.pinned) scrollToMessage(cache.pinned.id);
+  });
+  // 行程提醒列：點一下打開這個聊天室的行事曆；✕ 今天先收起來（只記在這台裝置）
+  $('cal-banner').addEventListener('click', () => {
+    const conv = convById(state.currentConv);
+    if (conv) openToolsModal('calendar', conv);
+  });
+  $('btn-cal-hide').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const hide = calBannerHidden();
+    const today = localYmd();
+    for (const k of Object.keys(hide)) if (hide[k] !== today) delete hide[k]; // 前幾天收起來的不用記了
+    hide[state.currentConv] = today;
+    localStorage.setItem('cim_calbanner_hide', JSON.stringify(hide));
+    $('cal-banner').classList.add('hidden');
   });
   $('btn-pin-clear').addEventListener('click', async (e) => {
     e.stopPropagation();

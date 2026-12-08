@@ -823,6 +823,9 @@ body.theme-dark .reply-bar .reply-name { color: var(--green); }
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .pin-clear { width: 30px; height: 30px; }
+/* 行程提醒列：跟公告同一種橫條，左邊一條藍色（和行事曆裡「我的行事曆」的藍色日期一致） */
+.cal-banner { box-shadow: inset 3px 0 0 #3478c8; cursor: pointer; }
+.cal-banner .cal-ic { font-size: 16px; line-height: 1; flex: none; }
 
 /* ---------- 引用、表情回應、投票、語音 ---------- */
 
